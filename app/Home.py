@@ -197,6 +197,9 @@ with col2:
             else:
                 st.metric("LLM Providers", "⚠️ None Configured")
                 st.caption("Add API keys in Settings")
+        elif response.status_code == 403:
+            st.metric("AI Service", "Managed")
+            st.caption("Set up by your administrator")
         else:
             st.metric("LLM Providers", f"❌ Error {response.status_code}")
     except requests.exceptions.Timeout:

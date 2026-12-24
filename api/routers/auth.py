@@ -82,6 +82,15 @@ class UpdateProfileRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _issue_tokens(user: dict) -> TokenResponse:
+    return TokenResponse(
+        access_token=auth_service.create_access_token(
+            user_id=user["id"], username=user["username"], role=user.get("role", "user")
+        ),
+        refresh_token=auth_service.create_refresh_token(user_id=user["id"]),
+    )
+
+
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register(request: RegisterRequest) -> UserResponse:
     """Register a new user account."""
@@ -108,36 +117,21 @@ async def login(request: LoginRequest) -> TokenResponse:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    access_token = auth_service.create_access_token(
-        user_id=user["id"], username=user["username"], role=user.get("role", "user")
-    )
-    refresh_token = auth_service.create_refresh_token(user_id=user["id"])
-
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token)
+    return _issue_tokens(user)
 
 
 @router.post("/refresh", response_model=TokenResponse)
 async def refresh(request: RefreshRequest) -> TokenResponse:
     """Exchange a valid refresh token for a new access token."""
-    payload = auth_service.verify_token(request.refresh_token)
-    if payload is None or payload.get("type") != "refresh":
+    user = auth_service.user_for_token(request.refresh_token, "refresh")
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired refresh token",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    user_id = payload.get("sub", "")
-    user = auth_service.get_user(user_id)
-    if user is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
-
-    access_token = auth_service.create_access_token(
-        user_id=user["id"], username=user["username"], role=user.get("role", "user")
-    )
-    refresh_token = auth_service.create_refresh_token(user_id=user["id"])
-
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token)
+    return _issue_tokens(user)
 
 
 @router.get("/me", response_model=UserResponse)
@@ -159,7 +153,10 @@ async def update_profile(
             detail="No fields to update",
         )
 
-    updated_user = auth_service.update_user(user["id"], updates)
+    try:
+        updated_user = auth_service.update_user(user["id"], updates)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if updated_user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
@@ -171,7 +168,11 @@ async def change_password(
     request: ChangePasswordRequest,
     user: dict = Depends(require_auth),
 ) -> dict:
-    """Change the current user's password."""
+    """Change the current user's password.
+
+    Every existing session is signed out; the response carries a fresh token
+    pair so the caller stays signed in.
+    """
     try:
         success = auth_service.change_password(
             user_id=user["id"],
@@ -187,4 +188,4 @@ async def change_password(
             detail="Current password is incorrect",
         )
 
-    return {"message": "Password changed successfully"}
+    return {"message": "Password changed successfully", **_issue_tokens(user).model_dump()}

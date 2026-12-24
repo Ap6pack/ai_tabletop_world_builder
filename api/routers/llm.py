@@ -5,12 +5,15 @@
 LLM API router.
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from api.middleware.auth import require_admin
 from api.models import LLMRequest, LLMResponse
 from api.services import LLMService
 
-router = APIRouter(prefix="/llm", tags=["LLM"])
+# Raw model access and provider checks spend the operator's API credit, so with
+# auth on they are for administrators only.
+router = APIRouter(prefix="/llm", tags=["LLM"], dependencies=[Depends(require_admin)])
 
 
 @router.post("/complete", response_model=LLMResponse)

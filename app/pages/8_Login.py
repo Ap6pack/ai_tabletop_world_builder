@@ -139,6 +139,10 @@ if st.session_state.current_user:
                         timeout=DEFAULT_TIMEOUT,
                     )
                     if resp.status_code == 200:
+                        # The change signs out every session; keep this one with its new tokens.
+                        tokens = resp.json()
+                        st.session_state.auth_token = tokens["access_token"]
+                        st.session_state.refresh_token = tokens["refresh_token"]
                         st.success("Password updated successfully.")
                     else:
                         st.error(resp.json().get("detail", "Failed to update password."))
