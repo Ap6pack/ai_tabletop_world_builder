@@ -282,7 +282,7 @@ class TestGameplayUpdates:
         )
         updated = session_svc.complete_objective(gs.session_id, "Detect malware")
         assert "Detect malware" in updated.objectives_completed
-        assert updated.score > 0
+        assert updated.score == 0  # self-reported results earn nothing
 
     def test_complete_objective_failure(self, session_svc):
         gs = session_svc.create_session(

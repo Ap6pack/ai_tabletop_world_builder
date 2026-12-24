@@ -248,6 +248,7 @@ class ResourcePool(BaseModel):
     staff_available: int = 5
     tools_on_cooldown: dict[str, datetime] = Field(default_factory=dict)  # tool: available_at
     last_regeneration: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    regeneration_carry: float = 0.0  # Fraction of an action point earned but not yet whole
 
 
 class ActionCost(BaseModel):
@@ -316,6 +317,8 @@ class Objective(BaseModel):
     related_threats: list[str] = Field(default_factory=list)
     hints: list[str] = Field(default_factory=list)
     status: Literal["pending", "in-progress", "completed", "failed"] = "pending"
+    evidence: str | None = None  # What the player did that completed it
+    self_reported: bool = False  # Marked by the player rather than judged from play; earns no points
 
 
 class Inventory(BaseModel):
@@ -334,6 +337,7 @@ class IncidentEvent(BaseModel):
     description: str
     severity: Literal["critical", "high", "medium", "low", "info"]
     actor: str  # "system", "player", "threat_actor"
+    hidden: bool = False  # True for attacker moves the players have not noticed yet
 
 
 class SystemState(BaseModel):
@@ -345,6 +349,7 @@ class SystemState(BaseModel):
     last_update: datetime
     affected_services: list[str] = Field(default_factory=list)
     notes: str | None = None  # Additional context about the state
+    revealed: bool = False  # Whether the players know the system is affected
 
 
 class ThreatActorState(BaseModel):
@@ -362,6 +367,46 @@ class ThreatActorState(BaseModel):
     last_action: str | None = None  # Description of last action taken
     last_update: datetime
     notes: str | None = None  # Additional context
+    revealed: bool = False  # Whether the players have identified this actor
+
+
+class IncidentPlan(BaseModel):
+    """The incident behind a session, fixed at the start so the story stays consistent."""
+
+    threat_actor_id: str | None = None
+    entry_system_id: str | None = None
+    entry_vulnerability_id: str | None = None
+    path: list[str] = Field(default_factory=list)  # System IDs in the order the attacker goes for them
+
+
+class TranscriptTurn(BaseModel):
+    """One message in the conversation between the players and the game master."""
+
+    speaker: Literal["player", "game_master", "event"]
+    text: str
+    minute: int = 0
+    team_id: str | None = None  # Exercises only
+    team_name: str | None = None
+
+
+class ActionRecord(BaseModel):
+    """What one action did and how it was judged; the evidence behind the after-action report."""
+
+    action: str
+    timestamp: datetime
+    minute: int = 0  # Game clock when the action was taken
+    duration_minutes: int = 0
+    team_id: str | None = None
+    team_name: str | None = None
+    valid: bool = True
+    category: Literal["detection", "containment", "mitigation", "communication", "investigation", "other"] = "other"
+    quality: int | None = Field(None, ge=0, le=100)  # None when the game master gave no judgement
+    assessment: str = ""
+    better_alternative: str | None = None
+    discoveries: list[str] = Field(default_factory=list)
+    effects: list[str] = Field(default_factory=list)  # State changes, in words
+    objectives_completed: list[str] = Field(default_factory=list)  # Objective IDs
+    points: int = 0
 
 
 class GameState(BaseModel):
@@ -390,6 +435,15 @@ class GameState(BaseModel):
     active_campaigns: list[ThreatCampaign] = Field(default_factory=list)  # Multi-stage campaigns
     game_started_at: datetime | None = None  # When game actually started
     owner_id: str | None = None  # User who started the session (None: created with auth off)
+    difficulty: str = "intermediate"
+    # The game master's memory and ground truth
+    incident_plan: IncidentPlan | None = None
+    transcript: list[TranscriptTurn] = Field(default_factory=list)
+    discoveries: list[str] = Field(default_factory=list)  # Facts the players have established
+    revealed_vulnerabilities: list[str] = Field(default_factory=list)  # Vulnerability IDs
+    action_records: list[ActionRecord] = Field(default_factory=list)
+    hints_used: int = 0
+    ai_feedback: str = ""  # Written once, when the after-action report is first generated
 
 
 class PlayerAction(BaseModel):
@@ -408,6 +462,7 @@ class GameResponse(BaseModel):
     inventory_changes: dict[str, int] | None = None
     new_events: list[IncidentEvent] = Field(default_factory=list)
     hints: list[str] | None = None
+    score_change: int = 0
 
 
 # ============================================================================
@@ -563,7 +618,6 @@ class PerformanceMetric(BaseModel):
     value: float
     unit: str = ""
     benchmark: float | None = None
-    percentile: int | None = None
 
 
 class AARReport(BaseModel):

@@ -196,3 +196,76 @@ def test_exercise_join_flow_with_auth(backend, ui_imports, login_tokens, sample_
     assert ("GET", f"/exercise/{state.exercise_id}/teams") in backend.calls
     assert not backend.errors, backend.errors
     assert at.selectbox, "the team picker should be shown"
+
+
+def test_chat_is_rebuilt_from_the_transcript(ui_imports):
+    from utils.api_client import chat_from_session
+
+    state = {
+        "transcript": [
+            {"speaker": "game_master", "text": "An alert fires."},
+            {"speaker": "player", "text": "Check logs"},
+        ],
+        "incident_timeline": [{"actor": "system", "description": "ignored"}],
+    }
+    assert chat_from_session(state) == [
+        {"role": "assistant", "content": "An alert fires."},
+        {"role": "user", "content": "Check logs"},
+    ]
+
+
+def test_chat_of_an_older_session_comes_from_its_timeline(ui_imports):
+    from utils.api_client import chat_from_session
+
+    state = {"incident_timeline": [{"actor": "player", "description": "Player action: scan"}]}
+    assert chat_from_session(state) == [{"role": "user", "content": "Player action: scan"}]
+
+
+def test_running_sessions_are_shown_as_running(ui_imports):
+    from utils.api_client import get_status_emoji
+
+    assert get_status_emoji("in-progress") == "🟢"
+
+
+def test_play_resume_and_review_a_game(backend, ui_imports, sample_organization, _no_real_llm):
+    """Start a game, act, reload it from the Session Manager's data, end it and open the report."""
+    import asyncio
+
+    from api.services.scenario_orchestrator import ScenarioOrchestrator
+
+    asyncio.run(ScenarioOrchestrator().save_scenario(sample_organization, "ui.json"))
+    scenario = backend.client.get("/scenarios/ui.json").json()
+
+    def click(at, label):
+        next(b for b in at.button if label in b.label).click().run()
+        assert not at.exception
+
+    _no_real_llm.complete.return_value = {"content": "An alert fires on the web server."}
+    at = AppTest.from_file(str(APP_DIR / "pages" / "2_War_Game.py"), default_timeout=30)
+    at.session_state["active_scenario"] = scenario
+    at.run()
+    click(at, "Start Incident")
+    assert "An alert fires on the web server." in [m.value for c in at.chat_message for m in c.markdown]
+
+    _no_real_llm.complete.return_value = {
+        "content": 'You block it.\nSTRUCTURED_DATA:\n{"quality": 80, "assessment": "Quick", "category": "containment"}'
+    }
+    at.chat_input[0].set_value("Block the address").run()
+    chat = " ".join(m.value for c in at.chat_message for m in c.markdown)
+    assert "Block the address" in chat and "You block it." in chat
+
+    fresh = AppTest.from_file(str(APP_DIR / "pages" / "2_War_Game.py"), default_timeout=30)
+    fresh.session_state["active_scenario"] = scenario
+    fresh.run()
+    click(fresh, "Load Session")
+    chat = " ".join(m.value for c in fresh.chat_message for m in c.markdown)
+    assert "An alert fires on the web server." in chat and "You block it." in chat
+    assert fresh.chat_input, "a resumed game must stay playable"
+    click(fresh, "End Game")
+    assert "Game Complete" in " ".join(m.value for c in fresh.chat_message for m in c.markdown)
+
+    review = AppTest.from_file(str(APP_DIR / "pages" / "7_After_Action_Review.py"), default_timeout=30).run()
+    click(review, "Generate")
+    text = " ".join(m.value for m in review.markdown)
+    assert "Block the address" in text and "What really happened" in text
+    assert backend.errors == []

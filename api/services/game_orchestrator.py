@@ -7,15 +7,17 @@ Game orchestrator service that coordinates game sessions and the AI game master.
 
 from datetime import UTC, datetime
 
-from api.models import GameResponse, GameState, Organization
+from api.models import GameResponse, GameState, IncidentEvent, Organization, TranscriptTurn
 from api.services.business_impact_service import BusinessImpactService
 from api.services.game_master_service import GameMasterService
 from api.services.game_session_service import GameSessionService
+from api.services.incident_plan import apply_initial_compromise, build_incident_plan
 from api.services.objective_generator import ObjectiveGenerator
 from api.services.resource_manager import ResourceManager
 from api.services.system_state_manager import SystemStateManager
 from api.services.threat_response_engine import ThreatResponseEngine
 from api.services.time_pressure_service import TimePressureService
+from api.services.turn_engine import Turn, TurnEngine
 
 DEFAULT_SCENARIO_DURATION_MINUTES = 60
 MIN_SCENARIO_DURATION_MINUTES = 15
@@ -34,6 +36,11 @@ def scenario_duration_minutes(organization: Organization) -> int:
     return minutes
 
 
+def _require_active(game_state: GameState) -> None:
+    if game_state.status != "in-progress":
+        raise ValueError(f"Session {game_state.session_id} is not active (status: {game_state.status})")
+
+
 class GameOrchestrator:
     """
     Orchestrates war gaming sessions by coordinating the game master and session management.
@@ -49,6 +56,7 @@ class GameOrchestrator:
         self.business_impact_service = BusinessImpactService()  # Phase 5B
         self.time_pressure_service = TimePressureService()  # Phase 5B
         self.resource_manager = ResourceManager()  # Phase 5B
+        self.turn_engine = TurnEngine()
 
     async def start_new_game(
         self,
@@ -71,8 +79,9 @@ class GameOrchestrator:
         Returns:
             GameResponse with initial narrative and game state
         """
-        # Create new session
-        game_state = self.session_service.create_session(
+        # The session is only stored once the opening scene exists, so a failed
+        # model call leaves no half-started game behind.
+        game_state = self.session_service.new_state(
             organization=organization,
             scenario_type=scenario_type,
             player_role=player_role,
@@ -94,6 +103,10 @@ class GameOrchestrator:
         threat_states = self.threat_response_engine.initialize_threat_states(organization)
         game_state.threat_states = threat_states
 
+        # Decide what is really going on, and put the attacker on their first system
+        game_state.incident_plan = build_incident_plan(organization)
+        apply_initial_compromise(game_state)
+
         # Phase 5B: Initialize business impact tracking
         game_state.business_impact = self.business_impact_service.initialize_business_impact(organization)
         game_state.game_started_at = datetime.now(UTC)
@@ -108,11 +121,9 @@ class GameOrchestrator:
                 game_state.timers.append(timer)
 
         # Phase 5B: Create escalation rules based on scenario parameters
-        threat_ids = [t.id for t in organization.threat_actors]
-        system_ids = []
-        for dept in organization.departments:
-            for sys in dept.systems:
-                system_ids.append(sys.id)
+        plan = game_state.incident_plan
+        threat_ids = [plan.threat_actor_id] if plan.threat_actor_id else []
+        system_ids = plan.path
 
         scenario_duration = scenario_duration_minutes(organization)
 
@@ -125,20 +136,18 @@ class GameOrchestrator:
         )
         game_state.escalation_rules.extend(escalation_rules)
 
-        # Save session with objectives, system states, threat states, business impact, timers, and escalation rules
-        self.session_service.save_session(game_state)
-
-        # Generate opening narrative
         opening_narrative = await self.game_master.start_game(game_state)
-
-        # Add initial event
-        game_state = self.session_service.add_event(
-            session_id=game_state.session_id,
-            event_type="detection",
-            description="Initial security alert detected",
-            severity="high",
-            actor="system",
+        game_state.transcript.append(TranscriptTurn(speaker="game_master", text=opening_narrative))
+        game_state.incident_timeline.append(
+            IncidentEvent(
+                timestamp=datetime.now(UTC),
+                event_type="detection",
+                description="Initial security alert detected",
+                severity="high",
+                actor="system",
+            )
         )
+        self.session_service.save_session(game_state)
 
         return GameResponse(
             narrative=opening_narrative,
@@ -148,124 +157,92 @@ class GameOrchestrator:
             hints=["Investigate the alert details", "Check what systems are affected"],
         )
 
-    async def process_player_action(self, session_id: str, action: str) -> GameResponse:
+    async def process_player_action(
+        self, session_id: str, action: str, team_id: str | None = None, team_name: str | None = None
+    ) -> GameResponse:
         """
         Process a player action in an ongoing game.
+
+        The game master judges the action against a snapshot of the session;
+        the result is then applied to the latest state in one locked step. If
+        the model call fails, nothing is spent or saved.
 
         Args:
             session_id: Session ID
             action: Player's action description
+            team_id: Acting team (exercises only)
+            team_name: Acting team's name (exercises only)
 
         Returns:
             GameResponse with narrative and updated game state
         """
-        # Get current game state
-        game_state = self.session_service.get_session(session_id)
+        snapshot = self.session_service.get_session(session_id)
+        if snapshot is None:
+            raise ValueError(f"Session {session_id} not found")
+        _require_active(snapshot)
 
+        cost = self.resource_manager.get_action_cost(action) if snapshot.resource_pool else None
+        blocked = self.turn_engine.blocked_reason(snapshot, cost) if cost else None
+        if blocked:
+            return GameResponse(
+                narrative=f"❌ **Action Blocked**: {blocked}\n\nTry a different approach.",
+                game_state=snapshot,
+                inventory_changes=None,
+                new_events=[],
+                hints=["Check your resource status", "Try less expensive actions"],
+            )
+
+        result = await self.game_master.process_action(action, snapshot, team_name=team_name)
+
+        turn = Turn(action=action, result=result, cost=cost, team_id=team_id, team_name=team_name)
+        outcomes = []
+
+        def change(current: GameState) -> None:
+            _require_active(current)  # It may have ended while the model was thinking
+            outcomes.append(self.turn_engine.apply(current, turn))
+
+        game_state = self.session_service.mutate(session_id, change)
         if game_state is None:
             raise ValueError(f"Session {session_id} not found")
-
-        if game_state.status != "in-progress":
-            raise ValueError(f"Session {session_id} is not active (status: {game_state.status})")
-
-        # Phase 5B: Regenerate action points
-        resource_messages = []
-        if game_state.resource_pool:
-            game_state.resource_pool = self.resource_manager.clear_expired_cooldowns(game_state.resource_pool)
-            game_state.resource_pool, points_regen = self.resource_manager.regenerate_action_points(
-                game_state.resource_pool, game_state.time_elapsed
-            )
-            if points_regen > 0:
-                resource_messages.append(f"⚡ Regenerated {points_regen} action point(s)")
-
-        # Phase 5B: Check action cost and affordability
-        if game_state.resource_pool:
-            action_cost = self.resource_manager.get_action_cost(action)
-            can_afford, reason = self.resource_manager.can_afford_action(game_state.resource_pool, action_cost)
-
-            if not can_afford:
-                # Return early with resource constraint message
-                return GameResponse(
-                    narrative=f"❌ **Action Blocked**: {reason}\n\nYou cannot perform this action right now. Try a different approach or wait for resources to regenerate.",
-                    game_state=game_state,
-                    inventory_changes=None,
-                    new_events=[],
-                    hints=[
-                        "Check your resource status",
-                        "Try less expensive actions",
-                        "Wait for action points to regenerate",
-                    ],
-                )
-
-            # Spend resources for the action
-            game_state.resource_pool = self.resource_manager.spend_resources(game_state.resource_pool, action_cost)
-            resource_messages.append(f"💰 Spent: {action_cost.points} AP, ${action_cost.budget:,.0f}")
-
-        # Phase 5B: Update timers and check for expiries
-        timer_messages = []
-        if game_state.timers:
-            game_state, timer_messages = self.time_pressure_service.update_timers(game_state, game_state.time_elapsed)
-
-        # Phase 5B: Check escalation rules
-        escalation_messages = []
-        if game_state.escalation_rules:
-            game_state, escalation_messages = self.time_pressure_service.check_escalation_rules(
-                game_state, game_state.time_elapsed
-            )
-
-        # Process action with game master
-        gm_response = await self.game_master.process_action(action, game_state)
-
-        # Update game state based on response
-        # Add player action to timeline
-        game_state = self.session_service.add_event(
-            session_id=session_id,
-            event_type="action",
-            description=f"Player action: {action}",
-            severity="info",
-            actor="player",
-        )
-
-        # Add consequence events
-        for event in gm_response.get("new_events", []):
-            game_state = self.session_service.add_event(
-                session_id=session_id,
-                event_type=event.event_type,
-                description=event.description,
-                severity=event.severity,
-                actor=event.actor,
-            )
-
-        # Update inventory if needed
-        inv_changes = gm_response.get("inventory_changes", {})
-        if inv_changes:
-            game_state = self.session_service.update_inventory(session_id=session_id, tool_changes=inv_changes)
-
-        # Update score if needed
-        score_change = gm_response.get("score_change", {})
-        if score_change.get("points", 0) != 0:
-            game_state = self.session_service.update_score(
-                session_id=session_id,
-                points=score_change["points"],
-                reason=score_change.get("reason", "Action performed"),
-            )
-
-        # Phase 5B: Append resource, timer, and escalation messages to narrative
-        narrative = gm_response["narrative"]
-        if resource_messages:
-            narrative += "\n\n**💰 Resources:**\n" + "\n".join(resource_messages)
-        if timer_messages:
-            narrative += "\n\n**⏰ Time Updates:**\n" + "\n".join(timer_messages)
-        if escalation_messages:
-            narrative += "\n\n**⚠️ Escalations:**\n" + "\n".join(escalation_messages)
+        outcome = outcomes[-1]
 
         return GameResponse(
-            narrative=narrative,
+            narrative=result["narrative"] + outcome.narrative_suffix(),
             game_state=game_state,
-            inventory_changes=inv_changes if inv_changes else None,
-            new_events=gm_response.get("new_events", []),
-            hints=gm_response.get("hints"),
+            inventory_changes=result.get("inventory_changes") or None,
+            new_events=outcome.new_events,
+            hints=result.get("hints"),
+            score_change=outcome.score_change,
         )
+
+    def add_world_event(self, session_id: str, description: str, severity: str, team_id: str | None = None) -> None:
+        """
+        Put something that happened (such as a facilitator's inject) into the story.
+
+        It enters the timeline and the conversation, so the game master knows about it.
+
+        Args:
+            session_id: Session ID
+            description: What happened
+            severity: critical, high, medium, low or info
+            team_id: Only this team was told (None: everyone)
+        """
+
+        def change(game_state: GameState) -> None:
+            game_state.incident_timeline.append(
+                IncidentEvent(
+                    timestamp=datetime.now(UTC),
+                    event_type="consequence",
+                    description=description,
+                    severity=severity,
+                    actor="system",
+                )
+            )
+            game_state.transcript.append(
+                TranscriptTurn(speaker="event", text=description, minute=game_state.time_elapsed, team_id=team_id)
+            )
+
+        self.session_service.mutate(session_id, change)
 
     async def get_hint(self, session_id: str) -> str:
         """
@@ -282,16 +259,17 @@ class GameOrchestrator:
         if game_state is None:
             raise ValueError(f"Session {session_id} not found")
 
+        _require_active(game_state)
+
         hint = await self.game_master.generate_hint(game_state)
 
-        # Add hint request to timeline
-        self.session_service.add_event(
-            session_id=session_id,
-            event_type="action",
-            description="Player requested a hint",
-            severity="info",
-            actor="player",
-        )
+        def change(state: GameState) -> None:
+            state.hints_used += 1
+            state.transcript.append(
+                TranscriptTurn(speaker="game_master", text=f"💡 Hint: {hint}", minute=state.time_elapsed)
+            )
+
+        self.session_service.mutate(session_id, change)
 
         return hint
 

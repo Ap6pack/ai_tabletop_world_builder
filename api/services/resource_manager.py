@@ -11,6 +11,7 @@ This service manages:
 - Staff availability (concurrent action limits)
 """
 
+import re
 from datetime import UTC, datetime, timedelta
 
 from api.models import ActionCost, ResourcePool
@@ -129,7 +130,7 @@ class ResourceManager:
 
         # Check each action type
         for action_type, cost in self.DEFAULT_ACTION_COSTS.items():
-            if action_type in action_lower:
+            if re.search(rf"\b{action_type}", action_lower):
                 return cost
 
         # Default cost for unknown actions (investigation-level)

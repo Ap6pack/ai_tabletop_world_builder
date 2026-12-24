@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**Upgrade note:** run `python scripts/migrate.py` (or `alembic upgrade head`; the API
+container does it on start). Everyone has to sign in again afterwards.
+
+### Added
+
+- **A real incident behind every game.** Each session has a fixed attacker, entry point
+  and route through the company. The game master knows the full scenario, remembers the
+  whole conversation, and actions change systems, the attacker, objectives, time, budget
+  and cost. Every proposed change is validated before it is applied.
+- Players only see what they have discovered; the full truth is shown when a game ends.
+- After-action reports are built from recorded evidence: what each action did, how it was
+  judged and why, plus a short AI coaching note. PDF download on the report page.
+- Issued API keys (`X-API-Key`, or as a bearer token) now work, within their scopes.
+
+### Changed
+
+- `/llm/*` is admin-only when `REQUIRE_AUTH=true`.
+- `POST /game/objective` only accepts the session's own objectives and earns no points.
+- Running out of action points delays an action instead of blocking it.
+- Teams in an exercise score separately, and injects reach the game master.
+- Reports no longer show invented percentiles or metrics without data, and a game without
+  actions is marked "Incomplete" instead of being graded.
+- Player actions are limited to 2,000 characters.
+- Scenario generation runs requests in parallel and retries unusable model replies.
+
+### Fixed
+
+- Simultaneous actions no longer overwrite each other (SQLite, PostgreSQL and Redis).
+- Refresh tokens were accepted as access tokens; deactivated users and old sessions kept
+  access after deactivation or a password change; emails were not validated.
+- A failed model call no longer costs the player anything or leaves half a game behind.
+- Finished exercises are kept when Redis entries expire.
+- Request parameters for Claude Sonnet 5.5/5.6, Opus 5.6 and Haiku 5.5, and token limits
+  for OpenAI reasoning models.
+- UI: loading a session restores the real conversation and keeps the game playable; games
+  start from the selected scenario even when names repeat.
+
 ## [1.1.0] - 2026-09-27
 
 ### Added

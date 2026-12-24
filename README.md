@@ -274,7 +274,7 @@ After completing the scenario:
 
 ### FastAPI Endpoints (81 routes across 12 routers)
 
-**LLM Service:**
+**LLM Service** (admins only when `REQUIRE_AUTH=true`):
 - `POST /llm/complete` - Generate LLM completion
 - `GET /llm/providers` - Check provider availability
 
@@ -293,12 +293,12 @@ After completing the scenario:
 **Game:**
 - `POST /game/start` - Start new war gaming session
 - `POST /game/action` - Process player action
-- `GET /game/state/{session_id}` - Get current game state
+- `GET /game/state/{session_id}` - Get current game state, without what players have not discovered yet
 - `POST /game/hint` - Request contextual hint
 - `POST /game/end` - End game session
 - `GET /game/sessions` - List all sessions with optional filter
 - `DELETE /game/sessions/{session_id}` - Delete game session
-- `POST /game/objective` - Mark objective as completed/failed
+- `POST /game/objective` - Mark one of the session's objectives as completed/failed (self-reported, no points)
 
 **MITRE ATT&CK:**
 - `GET /mitre/techniques` - List techniques by tactic
@@ -386,6 +386,9 @@ pytest --tb=short -q
   `admin` role. With auth disabled (the local/dev default) endpoints are open.
   The Streamlit UI signs in on the Login page and sends the token with every
   request, refreshing it when it expires.
+- **API access**: keys issued under `/integrations/api-keys` authenticate as their
+  owner through `X-API-Key` (or as a bearer token), limited to their `read`,
+  `write` or `admin` scope. They cannot manage accounts or other keys.
 - **Data ownership**: with auth on, scenarios, game sessions, exercises,
   webhooks and API keys belong to the user who created them; other users get
   `404` and never see them in listings, and admins can manage everything. An

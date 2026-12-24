@@ -98,7 +98,7 @@ class ObjectiveGenerator:
         if threat_actors:
             objectives.extend(
                 self._generate_detection_objectives(
-                    threat_actors[:2],  # Top 2 threats
+                    threat_actors[:1],  # The one actually attacking (see incident_plan)
                     critical_systems,
                     difficulty,
                     player_role,
@@ -127,7 +127,7 @@ class ObjectiveGenerator:
             )
 
         # Generate investigation objectives (threat hunting focus)
-        if scenario_type == "threat-hunting" and threat_actors:
+        if scenario_type in ("threat-hunting", "incident-response") and threat_actors:
             objectives.extend(
                 self._generate_investigation_objectives(threat_actors[0], critical_systems, difficulty, player_role)[
                     :2

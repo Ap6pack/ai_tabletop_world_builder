@@ -7,7 +7,7 @@ Streamlit Session Manager Page - View and manage game sessions.
 
 import requests
 import streamlit as st
-from utils.api_client import http
+from utils.api_client import chat_from_session, http
 
 from config import API_BASE_URL, DEFAULT_TIMEOUT
 
@@ -35,7 +35,7 @@ try:
             # Summary metrics
             col1, col2, col3, col4 = st.columns(4)
 
-            in_progress = [s for s in sessions if s.get("status") == "in_progress"]
+            in_progress = [s for s in sessions if s.get("status") == "in-progress"]
             completed = [s for s in sessions if s.get("status") == "completed"]
             avg_score = sum(s.get("score", 0) for s in completed) / len(completed) if completed else 0
 
@@ -65,7 +65,7 @@ try:
             filtered_sessions = sessions
 
             if filter_status != "All":
-                status_map = {"In Progress": "in_progress", "Completed": "completed", "Failed": "failed"}
+                status_map = {"In Progress": "in-progress", "Completed": "completed", "Failed": "failed"}
                 filtered_sessions = [s for s in filtered_sessions if s.get("status") == status_map[filter_status]]
 
             if filter_role != "All":
@@ -94,8 +94,8 @@ try:
 
                         # Status badge
                         status = session.get("status", "unknown")
-                        status_emoji = {"in_progress": "🟢", "completed": "✅", "failed": "❌"}.get(status, "⚪")
-                        st.markdown(f"{status_emoji} **{status.replace('_', ' ').title()}**")
+                        status_emoji = {"in-progress": "🟢", "completed": "✅", "failed": "❌"}.get(status, "⚪")
+                        st.markdown(f"{status_emoji} **{status.replace('-', ' ').title()}**")
 
                     with col2:
                         st.metric("Score", session.get("score", 0))
@@ -121,20 +121,9 @@ try:
                                 if state_response.status_code == 200:
                                     game_data = state_response.json()
                                     st.session_state.game_state = game_data
-                                    st.session_state.game_active = game_data.get("status") == "in_progress"
+                                    st.session_state.game_active = game_data.get("status") == "in-progress"
 
-                                    # Reconstruct chat history
-                                    st.session_state.chat_history = []
-                                    timeline = game_data.get("incident_timeline", [])
-                                    for event in timeline:
-                                        if event.get("event_type") == "action":
-                                            st.session_state.chat_history.append(
-                                                {"role": "user", "content": event.get("description", "")}
-                                            )
-                                        elif event.get("event_type") in ["detection", "consequence"]:
-                                            st.session_state.chat_history.append(
-                                                {"role": "assistant", "content": event.get("description", "")}
-                                            )
+                                    st.session_state.chat_history = chat_from_session(game_data)
 
                                     # Load scenario
                                     st.session_state.active_scenario = game_data.get("organization", {})

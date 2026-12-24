@@ -15,7 +15,7 @@ import streamlit as st
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from constants import DIFFICULTY_LEVELS_DISPLAY, PLAYER_ROLES_DISPLAY
-from utils.api_client import http
+from utils.api_client import chat_from_session, error_detail, http
 
 from config import API_BASE_URL, DEFAULT_TIMEOUT, LONG_OPERATION_TIMEOUT
 
@@ -99,7 +99,7 @@ else:
         chat_container = st.container(height=400, border=True)
 
         with chat_container:
-            if not st.session_state.game_active:
+            if not st.session_state.game_active and not st.session_state.chat_history:
                 st.info("🎯 Click **'Start Incident'** below to begin the war game scenario.")
             else:
                 # Display chat history
@@ -139,7 +139,7 @@ else:
 
                         else:
                             st.session_state.chat_history.append(
-                                {"role": "assistant", "content": f"❌ Error processing action: {response.status_code}"}
+                                {"role": "assistant", "content": f"❌ {error_detail(response)}"}
                             )
 
                     except Exception as e:
@@ -158,21 +158,7 @@ else:
                 # Start game via API
                 with st.spinner("🎬 Starting incident scenario..."):
                     try:
-                        # Determine scenario filename from loaded scenario
-                        scenario_filename = None
-
-                        # Try to get from saved scenarios list
-                        try:
-                            list_response = http.get(f"{API_BASE_URL}/scenarios/list", timeout=DEFAULT_TIMEOUT)
-                            if list_response.status_code == 200:
-                                scenarios = list_response.json()
-                                # Find matching scenario by name
-                                for s in scenarios:
-                                    if s["name"] == scenario.get("name"):
-                                        scenario_filename = s["filename"]
-                                        break
-                        except requests.exceptions.RequestException:
-                            pass
+                        scenario_filename = scenario.get("metadata", {}).get("filename")
 
                         if not scenario_filename:
                             st.error("❌ Could not determine scenario filename. Please reload the scenario.")
@@ -220,7 +206,7 @@ else:
                         response = http.post(
                             f"{API_BASE_URL}/game/hint",
                             params={"session_id": st.session_state.game_session_id},
-                            timeout=15,
+                            timeout=LONG_OPERATION_TIMEOUT,
                         )
 
                         if response.status_code == 200:
@@ -229,6 +215,8 @@ else:
                                 {"role": "assistant", "content": f"💡 **Hint:** {hint}"}
                             )
                             st.rerun()
+                        else:
+                            st.error(error_detail(response))
                     except Exception as e:
                         st.error(f"Error getting hint: {str(e)}")
 
@@ -1020,20 +1008,9 @@ with st.sidebar:
                                 if state_response.status_code == 200:
                                     game_data = state_response.json()
                                     st.session_state.game_state = game_data
-                                    st.session_state.game_active = game_data.get("status") == "in_progress"
+                                    st.session_state.game_active = game_data.get("status") == "in-progress"
 
-                                    # Reconstruct chat history from timeline
-                                    st.session_state.chat_history = []
-                                    timeline = game_data.get("incident_timeline", [])
-                                    for event in timeline:
-                                        if event.get("event_type") == "action":
-                                            st.session_state.chat_history.append(
-                                                {"role": "user", "content": event.get("description", "")}
-                                            )
-                                        elif event.get("event_type") in ["detection", "consequence"]:
-                                            st.session_state.chat_history.append(
-                                                {"role": "assistant", "content": event.get("description", "")}
-                                            )
+                                    st.session_state.chat_history = chat_from_session(game_data)
 
                                     # Load scenario - always set it from game_data
                                     st.session_state.active_scenario = game_data.get("organization", {})

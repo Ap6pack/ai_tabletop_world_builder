@@ -20,6 +20,7 @@ from api.models import (
     Objective,
     Timer,
 )
+from api.services.incident_plan import attacker_is_active, compromise_system, next_target
 from api.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -189,6 +190,10 @@ class TimePressureService:
                 logger.info(f"Triggering escalation rule: {rule.action} at {time_elapsed_minutes}min")
                 rule.triggered = True
 
+                # An attacker who has been stopped does not keep escalating.
+                if rule.action != "alert" and not attacker_is_active(game_state):
+                    continue
+
                 # Execute the escalation action
                 if rule.action == "threat_escalate":
                     # Increase threat aggression
@@ -224,7 +229,10 @@ class TimePressureService:
                             )
 
                 elif rule.action == "spread":
-                    # Threat spreads to new systems
+                    # The attacker takes the next system on their route, unnoticed
+                    target = next_target(game_state)
+                    if target:
+                        compromise_system(game_state, target, "Attacker moved here over time")
                     escalation_messages.append(
                         f"🔴 **Threat Spreading:** {rule.description} - Threat actor attempting lateral movement"
                     )

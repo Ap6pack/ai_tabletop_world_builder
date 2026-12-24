@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from fpdf import FPDF
+from fpdf.fonts import FontFace
 
 from api.utils.logger import setup_logger
 
@@ -63,13 +64,19 @@ class ReportGenerator:
         self._add_section(pdf, "Summary")
         grade = aar_report.get("overall_grade", "N/A")
         r, g, b = self._grade_color(grade)
-        pdf.set_font(self.font_family, "B", 28)
+        pdf.set_font(self.font_family, "B", 28 if len(grade) == 1 else 12)
         pdf.set_text_color(r, g, b)
         pdf.cell(30, 16, grade, new_x="END", new_y="LAST")
         pdf.set_text_color(0, 0, 0)
         pdf.set_font(self.font_family, size=10)
         pdf.multi_cell(0, 6, aar_report.get("summary", ""), new_x="LMARGIN", new_y="NEXT")
         pdf.ln(4)
+
+        if aar_report.get("ai_feedback"):
+            self._add_section(pdf, "Coaching Note")
+            pdf.set_font(self.font_family, size=10)
+            pdf.multi_cell(0, 6, aar_report["ai_feedback"], new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(4)
 
         # --- Score Breakdown ---
         breakdown = aar_report.get("score_breakdown", {})
@@ -84,46 +91,19 @@ class ReportGenerator:
         timeline = aar_report.get("timeline_analysis", [])
         if timeline:
             self._add_section(pdf, "Timeline Analysis")
-            headers = ["Action", "Category", "Score", "Impact"]
-            rows = []
-            for decision in timeline:
-                action = decision.get("action", "")
-                if len(action) > 60:
-                    action = action[:57] + "..."
-                rows.append(
-                    [
-                        action,
-                        decision.get("category", ""),
-                        str(decision.get("quality_score", "")),
-                        decision.get("impact", ""),
-                    ]
-                )
-            self._add_table(pdf, headers, rows)
-            pdf.ln(4)
+            for number, decision in enumerate(timeline, 1):
+                self._add_decision(pdf, number, decision)
+            pdf.ln(2)
 
         # --- Strengths & Weaknesses ---
-        strengths = aar_report.get("strengths", [])
-        weaknesses = aar_report.get("weaknesses", [])
-        if strengths or weaknesses:
-            self._add_section(pdf, "Strengths & Weaknesses")
-            col_width = self.PAGE_WIDTH / 2
-
-            pdf.set_font(self.font_family, "B", 10)
-            pdf.cell(col_width, 7, "Strengths", border="B")
-            pdf.cell(col_width, 7, "Weaknesses", border="B", new_x="LMARGIN", new_y="NEXT")
-
-            pdf.set_font(self.font_family, size=9)
-            max_rows = max(len(strengths), len(weaknesses))
-            for i in range(max_rows):
-                s_text = f"  + {strengths[i]}" if i < len(strengths) else ""
-                w_text = f"  - {weaknesses[i]}" if i < len(weaknesses) else ""
-                if len(s_text) > 55:
-                    s_text = s_text[:52] + "..."
-                if len(w_text) > 55:
-                    w_text = w_text[:52] + "..."
-                pdf.cell(col_width, 6, s_text)
-                pdf.cell(col_width, 6, w_text, new_x="LMARGIN", new_y="NEXT")
-            pdf.ln(4)
+        for title, mark in (("Strengths", "+"), ("Weaknesses", "-")):
+            items = aar_report.get(title.lower(), [])
+            if items:
+                self._add_section(pdf, title)
+                pdf.set_font(self.font_family, size=10)
+                for item in items:
+                    pdf.multi_cell(0, 6, f"{mark} {item}", new_x="LMARGIN", new_y="NEXT")
+                pdf.ln(4)
 
         # --- Recommendations ---
         recommendations = aar_report.get("recommendations", [])
@@ -138,7 +118,7 @@ class ReportGenerator:
         metrics = aar_report.get("metrics", {})
         if metrics:
             self._add_section(pdf, "Performance Metrics")
-            headers = ["Metric", "Value", "Benchmark", "Percentile"]
+            headers = ["Metric", "Value", "Target"]
             rows = []
             for name, data in metrics.items():
                 if isinstance(data, dict):
@@ -146,8 +126,7 @@ class ReportGenerator:
                         [
                             name.replace("_", " ").title(),
                             str(data.get("value", "")),
-                            str(data.get("benchmark", "N/A")),
-                            f"{data.get('percentile', 'N/A')}th" if data.get("percentile") is not None else "N/A",
+                            "N/A" if data.get("benchmark") is None else str(data["benchmark"]),
                         ]
                     )
             self._add_table(pdf, headers, rows)
@@ -212,22 +191,27 @@ class ReportGenerator:
 
     def _add_table(self, pdf: FPDF, headers: list[str], rows: list[list[str]]) -> None:
         """Add a simple table with headers and rows."""
-        num_cols = len(headers)
-        col_width = self.PAGE_WIDTH / num_cols
-
-        # Header row
-        pdf.set_font(self.font_family, "B", 9)
-        pdf.set_fill_color(220, 220, 240)
-        for header in headers:
-            pdf.cell(col_width, 7, header, border=1, fill=True)
-        pdf.ln()
-
-        # Data rows
         pdf.set_font(self.font_family, size=9)
-        for row in rows:
-            for cell_val in row:
-                pdf.cell(col_width, 6, cell_val, border=1)
-            pdf.ln()
+        heading = FontFace(emphasis="BOLD", fill_color=(220, 220, 240))
+        with pdf.table(width=self.PAGE_WIDTH, align="LEFT", headings_style=heading, text_align="LEFT") as table:
+            table.row(headers)
+            for row in rows:
+                table.row(row)
+
+    def _add_decision(self, pdf: FPDF, number: int, decision: dict[str, Any]) -> None:
+        """Add one decision in full: what was done, how it was judged and why."""
+
+        def line(text: str, style: str = "", size: int = 9) -> None:
+            pdf.set_font(self.font_family, style, size)
+            pdf.multi_cell(0, 5, text, new_x="LMARGIN", new_y="NEXT")
+
+        line(f"{number}. {decision.get('action', '')}", "B", 10)
+        line(f"{str(decision.get('category', '')).title()}, judged {decision.get('quality_score', 'N/A')}/100")
+        if decision.get("reasoning"):
+            line(decision["reasoning"])
+        if decision.get("better_alternative"):
+            line(f"Better option: {decision['better_alternative']}")
+        pdf.ln(2)
 
     @staticmethod
     def _grade_color(grade: str) -> tuple[int, int, int]:

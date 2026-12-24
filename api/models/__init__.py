@@ -8,6 +8,7 @@ from .schemas import (
     AARRequest,
     ActionCheckResult,
     ActionCost,
+    ActionRecord,
     AlternativePath,
     AuditLog,
     BusinessImpact,
@@ -29,6 +30,7 @@ from .schemas import (
     # Phase 5B: Enhanced Game Mechanics
     ImpactEvent,
     IncidentEvent,
+    IncidentPlan,
     Inventory,
     LLMRequest,
     LLMResponse,
@@ -46,6 +48,7 @@ from .schemas import (
     ThreatCampaign,
     Timer,
     Tool,
+    TranscriptTurn,
     ValidationResult,
     ViolationResponse,
     Vulnerability,
@@ -88,6 +91,9 @@ __all__ = [
     "EscalationRule",
     "ResourcePool",
     "ActionCost",
+    "ActionRecord",
+    "TranscriptTurn",
+    "IncidentPlan",
     "CampaignStage",
     "ThreatCampaign",
     # Phase 6: Analytics & AAR

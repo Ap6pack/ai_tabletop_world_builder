@@ -14,7 +14,7 @@ import streamlit as st
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from constants import COMPLEXITY_LEVELS, DIFFICULTY_LEVELS, ORG_SIZES, PLAYER_ROLES, SCENARIO_TYPES
-from utils.api_client import http
+from utils.api_client import error_detail, http
 
 from config import API_BASE_URL, DEFAULT_TIMEOUT
 
@@ -27,6 +27,8 @@ st.markdown("---")
 # Initialize session state
 if "generated_organization" not in st.session_state:
     st.session_state.generated_organization = None
+
+SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 # Scenario configuration
 st.markdown("### Scenario Configuration")
@@ -114,6 +116,7 @@ with col2:
                 "complexity": COMPLEXITY_LEVELS.get(complexity, "moderate"),
                 "focus_areas": focus_areas if focus_areas else None,
                 "num_departments": 3,
+                "duration_minutes": duration,
             }
 
             progress_text.text("🏢 Generating organization profile...")
@@ -150,7 +153,7 @@ with col2:
                 progress_text.empty()
                 progress_bar.empty()
                 st.error(f"❌ Failed to generate scenario: {response.status_code}")
-                st.error(response.text)
+                st.error(error_detail(response))
 
         except requests.exceptions.Timeout:
             progress_text.empty()
@@ -180,6 +183,8 @@ if st.session_state.generated_organization:
     st.markdown("### Generated Scenario")
 
     org = st.session_state.generated_organization
+    systems = [s for dept in org.get("departments", []) for s in dept.get("systems", [])]
+    vulnerabilities = [v for s in systems for v in s.get("vulnerabilities", [])]
     metadata = st.session_state.get("scenario_metadata", {})
 
     col1, col2, col3 = st.columns(3)
@@ -204,8 +209,8 @@ if st.session_state.generated_organization:
 
         st.markdown("\n**Infrastructure:**")
         st.markdown(f"- **Departments:** {len(org.get('departments', []))}")
-        st.markdown(f"- **Systems:** {len(org.get('systems', []))}")
-        st.markdown(f"- **Vulnerabilities:** {len(org.get('vulnerabilities', []))}")
+        st.markdown(f"- **Systems:** {len(systems)}")
+        st.markdown(f"- **Vulnerabilities:** {len(vulnerabilities)}")
         st.markdown(f"- **Threat Actors:** {len(org.get('threat_actors', []))}")
 
         if org.get("compliance_frameworks"):
@@ -231,11 +236,12 @@ if st.session_state.generated_organization:
                 st.markdown("---")
 
     # Vulnerabilities
-    if org.get("vulnerabilities"):
+    if vulnerabilities:
         with st.expander("Vulnerabilities Discovered"):
             vuln_count = {"critical": 0, "high": 0, "medium": 0, "low": 0}
-            for vuln in org["vulnerabilities"]:
-                vuln_count[vuln.get("severity", "low")] += 1
+            for vuln in vulnerabilities:
+                severity = vuln.get("severity", "low")
+                vuln_count[severity] = vuln_count.get(severity, 0) + 1
 
             col1, col2, col3, col4 = st.columns(4)
             col1.metric("🔴 Critical", vuln_count["critical"])
@@ -244,7 +250,9 @@ if st.session_state.generated_organization:
             col4.metric("🟢 Low", vuln_count["low"])
 
             st.markdown("\n**Top Vulnerabilities:**")
-            for vuln in org["vulnerabilities"][:5]:  # Show top 5
+            for vuln in sorted(vulnerabilities, key=lambda v: SEVERITY_ORDER.get(v.get("severity"), 9))[
+                :5
+            ]:  # Show top 5
                 severity_emoji = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🟢"}
                 st.markdown(f"{severity_emoji.get(vuln.get('severity'), '⚪')} **{vuln.get('name', 'Unknown')}**")
                 st.markdown(f"  - Severity: {vuln.get('severity', 'unknown').upper()}")

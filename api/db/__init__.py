@@ -13,7 +13,7 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -50,6 +50,7 @@ __all__ = [
     "configure_engine",
     "get_engine",
     "init_db",
+    "lock_row",
     "session_scope",
 ]
 
@@ -106,6 +107,19 @@ def get_engine() -> Engine:
 def init_db() -> None:
     """Create all tables if they do not exist."""
     Base.metadata.create_all(bind=engine)
+
+
+def lock_row(db: Session, model: type[Base], key: str):
+    """Load a row for a read-modify-write, blocking other writers until commit.
+
+    Starts with a no-op UPDATE because it takes the write lock on every
+    supported database (SQLite has no SELECT ... FOR UPDATE and only opens its
+    transaction on the first write). Returns None if the row does not exist.
+    """
+    pk = inspect(model).primary_key[0]
+    if db.execute(update(model).where(pk == key).values({pk.name: pk})).rowcount == 0:
+        return None
+    return db.get(model, key, populate_existing=True)
 
 
 @contextmanager
