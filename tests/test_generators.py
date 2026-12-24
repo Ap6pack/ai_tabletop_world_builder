@@ -148,8 +148,17 @@ class TestOrganizationGenerator:
     async def test_invalid_json_raises(self, mock_llm):
         mock_llm.complete = AsyncMock(return_value={"content": "not valid json"})
         gen = OrganizationGenerator(llm_provider=mock_llm)
-        with pytest.raises(ValueError, match="Failed to parse"):
+        with pytest.raises(ValueError, match="Failed to parse") as error:
             await gen.generate_organization(industry="Technology")
+        assert "not valid json" not in str(error.value)  # model output stays in the log
+
+    @pytest.mark.asyncio
+    async def test_unusable_replies_are_retried(self, mock_llm):
+        """Bad JSON or a value outside the allowed list shouldn't lose the whole scenario."""
+        replies = ['{"name": "Cut o', '{"name": "Acme", "security_posture": "awesome"}', '{"name": "Acme"}']
+        mock_llm.complete = AsyncMock(side_effect=[{"content": r} for r in replies])
+        org = await OrganizationGenerator(llm_provider=mock_llm).generate_organization(industry="Technology")
+        assert org.name == "Acme"
 
 
 # ============================================================================
@@ -207,8 +216,8 @@ class TestDepartmentGenerator:
             }
         )
         gen = DepartmentGenerator(llm_provider=mock_llm)
-        depts = await gen.generate_departments("Corp", "Tech", "small", 3)
-        assert depts == []
+        with pytest.raises(ValueError, match="Failed to parse"):  # a scenario needs them
+            await gen.generate_departments("Corp", "Tech", "small", 3)
 
 
 # ============================================================================
@@ -263,8 +272,8 @@ class TestSystemGenerator:
             }
         )
         gen = SystemGenerator(llm_provider=mock_llm)
-        systems = await gen.generate_systems("Corp", "IT", "Ops", "Tech", 2)
-        assert systems == []
+        with pytest.raises(ValueError, match="Failed to parse"):  # a scenario needs them
+            await gen.generate_systems("Corp", "IT", "Ops", "Tech", 2)
 
 
 # ============================================================================
@@ -361,8 +370,8 @@ class TestThreatActorGenerator:
             }
         )
         gen = ThreatActorGenerator(llm_provider=mock_llm)
-        actors = await gen.generate_threat_actors("Corp", "Tech", num_actors=2)
-        assert actors == []
+        with pytest.raises(ValueError, match="Failed to parse"):  # a scenario needs them
+            await gen.generate_threat_actors("Corp", "Tech", num_actors=2)
 
 
 # ============================================================================

@@ -5,12 +5,15 @@
 System/asset generator service for creating IT infrastructure components.
 """
 
-import json
 import uuid
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from api.models import System
 from api.providers import LLMProviderFactory
+from api.utils.llm_json import complete_json, require_items
+
+T = TypeVar("T")
 
 
 class SystemGenerator:
@@ -56,14 +59,9 @@ class SystemGenerator:
             organization_name, department_name, department_function, industry, num_systems
         )
 
-        systems_data = await self._generate_with_llm(prompt)
-
-        systems = []
-        for system_info in systems_data.get("systems", []):
-            system = self._parse_system(system_info)
-            systems.append(system)
-
-        return systems
+        return await self._generate_with_llm(
+            prompt, lambda data: [self._parse_system(item) for item in require_items(data, "systems")]
+        )
 
     def _build_systems_prompt(
         self, organization_name: str, department_name: str, department_function: str, industry: str, num_systems: int
@@ -107,8 +105,8 @@ IMPORTANT: Respond ONLY with valid JSON. No additional text."""
 
         return prompt
 
-    async def _generate_with_llm(self, prompt: str) -> dict[str, Any]:
-        """Generate content using LLM and parse JSON."""
+    async def _generate_with_llm(self, prompt: str, build: Callable[[dict[str, Any]], T]) -> T:
+        """Ask the model for JSON and turn it into models, retrying unusable replies."""
 
         system_message = """You are generating realistic IT systems for cybersecurity training scenarios.
 
@@ -119,23 +117,15 @@ RULES:
 4. Be specific about services and configurations
 5. Always respond with valid JSON only"""
 
-        result = await self.llm_provider.complete(
-            prompt=prompt, system_message=system_message, temperature=0.7, max_tokens=2000
+        return await complete_json(
+            self.llm_provider,
+            prompt=prompt,
+            system_message=system_message,
+            temperature=0.7,
+            max_tokens=4000,
+            what="system",
+            build=build,
         )
-
-        content = result["content"].strip()
-
-        # Remove markdown code blocks if present
-        if content.startswith("```"):
-            content = content.split("```")[1]
-            if content.startswith("json"):
-                content = content[4:]
-            content = content.strip()
-
-        try:
-            return json.loads(content)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Failed to parse system data: {e}\nOutput: {content}") from e
 
     def _parse_system(self, system_info: dict[str, Any]) -> System:
         """Parse system data into System model."""

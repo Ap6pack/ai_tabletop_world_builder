@@ -41,8 +41,31 @@ async def test_anthropic_sonnet_5_omits_temperature_and_disables_thinking():
     assert result["content"] == "hello"
 
 
-async def test_anthropic_always_thinking_model_gets_room():
-    provider = _anthropic("claude-fable-5-1")
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-haiku-5-5"])
+async def test_anthropic_newer_models_turn_thinking_off_their_own_way(model):
+    provider = _anthropic(model)
+    await provider.complete("hi", temperature=0.3, max_tokens=500)
+    kwargs = provider.client.messages.create.call_args.kwargs
+    assert kwargs["thinking"] == {"type": "between_tools" if "sonnet" in model else "disabled"}
+    assert "extra_body" not in kwargs
+
+
+async def test_anthropic_refusal_is_not_an_answer():
+    provider = _anthropic("claude-sonnet-5")
+    provider.client.messages.create.return_value.stop_reason = "refusal"
+    assert (await provider.complete("hi"))["content"] == ""
+
+
+async def test_anthropic_caches_the_system_message():
+    provider = _anthropic("claude-sonnet-5")
+    await provider.complete("hi", system_message="rules")
+    system = provider.client.messages.create.call_args.kwargs["system"]
+    assert system == [{"type": "text", "text": "rules", "cache_control": {"type": "ephemeral"}}]
+
+
+@pytest.mark.parametrize("model", ["claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6"])
+async def test_anthropic_always_thinking_model_gets_room(model):
+    provider = _anthropic(model)
     await provider.complete("hi", max_tokens=100)
     kwargs = provider.client.messages.create.call_args.kwargs
     assert "thinking" not in kwargs
@@ -77,7 +100,7 @@ async def test_openai_reasoning_model_params(model):
     kwargs = provider.client.chat.completions.create.call_args.kwargs
     assert "temperature" not in kwargs
     assert "max_tokens" not in kwargs
-    assert kwargs["max_completion_tokens"] == 800
+    assert kwargs["max_completion_tokens"] == 4000  # room for reasoning
     assert kwargs["reasoning_effort"] == "low"
 
 
@@ -192,7 +215,7 @@ async def test_openai_real_sdk_request(openai_stub, model, reasoning):
     assert sent["model"] == model
     assert sent["messages"][0] == {"role": "system", "content": "sys"}
     if reasoning:
-        assert sent["max_completion_tokens"] == 50
+        assert sent["max_completion_tokens"] == 4000
         assert sent["reasoning_effort"] == "low"
         assert "temperature" not in sent and "max_tokens" not in sent
     else:

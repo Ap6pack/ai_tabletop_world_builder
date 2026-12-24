@@ -5,12 +5,15 @@
 Threat actor generator service for creating realistic adversary profiles.
 """
 
-import json
 import uuid
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from api.models import ThreatActor
 from api.providers import LLMProviderFactory
+from api.utils.llm_json import complete_json, require_items
+
+T = TypeVar("T")
 
 
 class ThreatActorGenerator:
@@ -48,14 +51,9 @@ class ThreatActorGenerator:
         """
         prompt = self._build_threat_actors_prompt(organization_name, industry, focus_areas, num_actors)
 
-        actors_data = await self._generate_with_llm(prompt)
-
-        threat_actors = []
-        for actor_info in actors_data.get("threat_actors", []):
-            threat_actor = self._parse_threat_actor(actor_info)
-            threat_actors.append(threat_actor)
-
-        return threat_actors
+        return await self._generate_with_llm(
+            prompt, lambda data: [self._parse_threat_actor(item) for item in require_items(data, "threat_actors")]
+        )
 
     def _build_threat_actors_prompt(
         self, organization_name: str, industry: str, focus_areas: list[str] | None, num_actors: int
@@ -112,8 +110,8 @@ IMPORTANT:
 
         return prompt
 
-    async def _generate_with_llm(self, prompt: str) -> dict[str, Any]:
-        """Generate content using LLM and parse JSON."""
+    async def _generate_with_llm(self, prompt: str, build: Callable[[dict[str, Any]], T]) -> T:
+        """Ask the model for JSON and turn it into models, retrying unusable replies."""
 
         system_message = """You are generating realistic threat actor profiles for cybersecurity training scenarios.
 
@@ -126,26 +124,15 @@ RULES:
 6. Always respond with valid JSON only
 7. Keep it educational and realistic"""
 
-        result = await self.llm_provider.complete(
+        return await complete_json(
+            self.llm_provider,
             prompt=prompt,
             system_message=system_message,
-            temperature=0.8,  # Slightly higher for creative threat actor names
-            max_tokens=2000,
+            temperature=0.8,
+            max_tokens=4000,
+            what="threat actor",
+            build=build,
         )
-
-        content = result["content"].strip()
-
-        # Remove markdown code blocks if present
-        if content.startswith("```"):
-            content = content.split("```")[1]
-            if content.startswith("json"):
-                content = content[4:]
-            content = content.strip()
-
-        try:
-            return json.loads(content)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Failed to parse threat actor data: {e}\nOutput: {content}") from e
 
     def _parse_threat_actor(self, actor_info: dict[str, Any]) -> ThreatActor:
         """Parse threat actor data into ThreatActor model."""

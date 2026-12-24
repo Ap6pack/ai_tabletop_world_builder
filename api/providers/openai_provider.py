@@ -14,6 +14,8 @@ from .base import BaseLLMProvider
 # Reasoning models take max_completion_tokens and reject temperature.
 _REASONING_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
 
+_REASONING_MIN_TOKENS = 4000
+
 
 class OpenAIProvider(BaseLLMProvider):
     """OpenAI GPT provider."""
@@ -43,7 +45,8 @@ class OpenAIProvider(BaseLLMProvider):
         if self.model.startswith(_REASONING_PREFIXES):
             params["reasoning_effort"] = "low"
             if max_tokens is not None:
-                params["max_completion_tokens"] = max_tokens
+                # Reasoning counts against this limit; a tight one can leave no answer at all.
+                params["max_completion_tokens"] = max(max_tokens, _REASONING_MIN_TOKENS)
         else:
             params["temperature"] = temperature
             params["max_tokens"] = max_tokens
