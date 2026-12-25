@@ -32,6 +32,8 @@ class UserRow(Base):
     created_at: Mapped[str] = mapped_column(String(64))
     role: Mapped[str] = mapped_column(String(32), default="user")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Embedded in every JWT; bumping it signs the user out everywhere.
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     def to_dict(self) -> dict[str, Any]:
         """Full record including the password hash (internal use only)."""
@@ -44,6 +46,7 @@ class UserRow(Base):
             "created_at": self.created_at,
             "role": self.role,
             "is_active": self.is_active,
+            "token_version": self.token_version,
         }
 
 

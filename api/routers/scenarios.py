@@ -13,6 +13,7 @@ from api.models import Organization
 from api.routers.access import owner_filter, require_scenario_access
 from api.services import ScenarioOrchestrator
 from api.utils import setup_logger
+from api.utils.llm_json import ModelOutputError
 
 logger = setup_logger(__name__)
 router = APIRouter(prefix="/scenarios", tags=["Scenarios"])
@@ -73,6 +74,8 @@ async def generate_scenario(request: GenerateScenarioRequest, caller: Caller = D
 
         return organization
 
+    except ModelOutputError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:

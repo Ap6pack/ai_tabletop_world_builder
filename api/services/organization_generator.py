@@ -5,13 +5,16 @@
 Organization generator service for creating realistic cybersecurity training scenarios.
 """
 
-import json
 import uuid
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from api.models import Organization
 from api.providers import LLMProviderFactory
 from api.services import ContentPolicyService
+from api.utils.llm_json import complete_json
+
+T = TypeVar("T")
 
 
 class OrganizationGenerator:
@@ -193,12 +196,9 @@ class OrganizationGenerator:
 
         # Generate organization profile
         org_prompt = self._build_organization_prompt(industry, size, complexity, template, focus_areas)
-        org_data = await self._generate_with_llm(org_prompt, "organization")
-
-        # Parse and structure the data
-        organization = self._parse_organization(org_data, industry, size, template)
-
-        return organization
+        return await self._generate_with_llm(
+            org_prompt, "organization", lambda data: self._parse_organization(data, industry, size, template)
+        )
 
     def _build_organization_prompt(
         self, industry: str, size: str, complexity: str, template: dict[str, Any], focus_areas: list[str] | None = None
@@ -262,19 +262,20 @@ IMPORTANT: Respond ONLY with valid JSON. No additional text."""
         }
         return mapping.get(complexity, "developing")
 
-    async def _generate_with_llm(self, prompt: str, context: str) -> dict[str, Any]:
+    async def _generate_with_llm(self, prompt: str, context: str, build: Callable[[dict[str, Any]], T]) -> T:
         """
         Generate content using LLM and parse JSON response.
 
         Args:
             prompt: The generation prompt
             context: Context for error messages
+            build: Turns the parsed JSON into the result
 
         Returns:
-            Parsed JSON data
+            Whatever build returns
 
         Raises:
-            ValueError: If LLM output is not valid JSON
+            ModelOutputError: If the model never gives a usable reply
         """
         system_message = f"""You are a cybersecurity scenario generator creating realistic {context} profiles for security training.
 
@@ -285,23 +286,15 @@ IMPORTANT RULES:
 4. Always respond with valid JSON only
 5. No markdown code blocks, just raw JSON"""
 
-        result = await self.llm_provider.complete(
-            prompt=prompt, system_message=system_message, temperature=0.7, max_tokens=2000
+        return await complete_json(
+            self.llm_provider,
+            prompt=prompt,
+            system_message=system_message,
+            temperature=0.7,
+            max_tokens=4000,
+            what=context,
+            build=build,
         )
-
-        content = result["content"].strip()
-
-        # Remove markdown code blocks if present
-        if content.startswith("```"):
-            content = content.split("```")[1]
-            if content.startswith("json"):
-                content = content[4:]
-            content = content.strip()
-
-        try:
-            return json.loads(content)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Failed to parse LLM output as JSON: {e}\nOutput: {content}") from e
 
     def _parse_organization(
         self, org_data: dict[str, Any], industry: str, size: str, template: dict[str, Any]

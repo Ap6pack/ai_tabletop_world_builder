@@ -9,11 +9,12 @@ last-resort fallback.
 """
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from sqlalchemy import select
 
-from api.db import ExerciseRow, init_db, session_scope
+from api.db import ExerciseRow, init_db, lock_row, session_scope
 from api.models.exercise_models import ExerciseState
 from api.utils.logger import setup_logger
 from config.settings import settings
@@ -96,7 +97,8 @@ class ExerciseStore:
             ExerciseState if found, otherwise None.
         """
         if self._use_redis:
-            return self._redis_get(exercise_id)
+            # Finished exercises are kept in the database (see save_exercise).
+            return self._redis_get(exercise_id) or self._db_get(exercise_id)
         return self._db_get(exercise_id)
 
     def save_exercise(self, state: ExerciseState) -> None:
@@ -113,6 +115,8 @@ class ExerciseStore:
 
         if self._use_redis:
             self._redis_save(state)
+            if state.phase == "completed":
+                self._db_save(state)  # Redis entries expire; results must not
         else:
             self._db_save(state)
 
@@ -122,6 +126,41 @@ class ExerciseStore:
             state.version,
             state.phase,
         )
+
+    def mutate(self, exercise_id: str, change: Callable[[ExerciseState], None]) -> ExerciseState | None:
+        """
+        Apply ``change`` to the stored exercise while holding its lock.
+
+        Reading, changing and saving happen as one step, so simultaneous
+        updates from different players are all kept. Nothing is saved if
+        ``change`` raises.
+
+        Args:
+            exercise_id: The exercise to update.
+            change: Function that edits the state in place (keep it quick: no LLM calls).
+
+        Returns:
+            The updated state, or None if the exercise does not exist.
+        """
+        if self._use_redis:
+            lock = self._redis_client.lock(f"lock:{self._redis_key(exercise_id)}", timeout=10, blocking_timeout=10)
+            with lock:
+                state = self.get_exercise(exercise_id)
+                if state is None:
+                    return None
+                change(state)
+                self.save_exercise(state)
+                return state
+
+        with session_scope() as db:
+            row = lock_row(db, ExerciseRow, exercise_id)
+            if row is None:
+                return None
+            state = ExerciseState.model_validate(row.data)
+            change(state)
+            state.version += 1
+            self._write_row(row, state)
+        return state
 
     def delete_exercise(self, exercise_id: str) -> bool:
         """
@@ -134,7 +173,8 @@ class ExerciseStore:
             True if the exercise existed and was deleted.
         """
         if self._use_redis:
-            return self._redis_delete(exercise_id)
+            removed = self._redis_delete(exercise_id)
+            return self._db_delete(exercise_id) or removed
         return self._db_delete(exercise_id)
 
     def list_exercises(self, phase: str | None = None, user_id: str | None = None) -> list[dict]:
@@ -150,6 +190,9 @@ class ExerciseStore:
             current_round, version, owner_id, participant_ids.
         """
         summaries = self._redis_list() if self._use_redis else self._db_list()
+        if self._use_redis:
+            live = {s["exercise_id"] for s in summaries}
+            summaries += [s for s in self._db_list() if s["exercise_id"] not in live]
 
         if phase:
             summaries = [s for s in summaries if s.get("phase") == phase]
@@ -218,20 +261,23 @@ class ExerciseStore:
             return ExerciseState.model_validate(row.data)
 
     def _db_save(self, state: ExerciseState) -> None:
-        payload = state.model_dump(mode="json")
         with session_scope() as db:
             row = db.get(ExerciseRow, state.exercise_id)
             if row is None:
                 row = ExerciseRow(exercise_id=state.exercise_id)
                 db.add(row)
-            row.name = state.name
-            row.owner_id = state.owner_id
-            row.phase = state.phase
-            row.facilitator_id = state.facilitator_id
-            row.current_round = state.current_round
-            row.team_count = len(state.teams)
-            row.version = state.version
-            row.data = payload
+            self._write_row(row, state)
+
+    @staticmethod
+    def _write_row(row: ExerciseRow, state: ExerciseState) -> None:
+        row.name = state.name
+        row.owner_id = state.owner_id
+        row.phase = state.phase
+        row.facilitator_id = state.facilitator_id
+        row.current_round = state.current_round
+        row.team_count = len(state.teams)
+        row.version = state.version
+        row.data = state.model_dump(mode="json")
 
     def _db_delete(self, exercise_id: str) -> bool:
         with session_scope() as db:

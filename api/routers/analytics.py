@@ -13,9 +13,11 @@ from starlette.responses import StreamingResponse
 from api.middleware.auth import Caller, get_caller
 from api.middleware.telemetry import record_aar_generation
 from api.models import AARReport, PerformanceDashboard
+from api.providers.factory import LLMProviderFactory
 from api.routers.access import owner_filter
 from api.services.aar_service import AARService
 from api.services.game_session_service import GameSessionService
+from api.services.player_view import player_view
 from api.services.report_generator import ReportGenerator
 from api.utils.logger import setup_logger
 
@@ -59,6 +61,11 @@ async def generate_aar(session_id: str, include_alternatives: bool = True, calle
             )
 
         report = aar_service.generate_aar(game_state=game_state, include_alternatives=include_alternatives)
+        if not game_state.ai_feedback:
+            feedback = await aar_service.write_ai_feedback(game_state, report, LLMProviderFactory.create_provider())
+            if feedback:
+                report.ai_feedback = feedback
+                session_service.update_session(session_id, {"ai_feedback": feedback})
         record_aar_generation(report.overall_grade)
 
         logger.info(
@@ -252,7 +259,7 @@ async def export_session_json(session_id: str, caller: Caller = Depends(get_call
         if not game_state:
             raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
 
-        return game_state.model_dump(mode="json")
+        return player_view(game_state).model_dump(mode="json")
 
     except HTTPException:
         raise
@@ -321,7 +328,7 @@ async def export_session_csv(session_id: str, caller: Caller = Depends(get_calle
 
         # Build CSV rows from timeline
         rows = []
-        for event in game_state.incident_timeline:
+        for event in player_view(game_state).incident_timeline:
             rows.append(
                 {
                     "timestamp": event.timestamp.isoformat(),

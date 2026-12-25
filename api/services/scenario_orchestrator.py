@@ -5,13 +5,15 @@
 Scenario orchestrator service that coordinates all generators to create complete scenarios.
 """
 
+import asyncio
 import json
+import uuid
 from datetime import datetime
 
 from sqlalchemy import select
 
 from api.db import GeneratedScenarioRow, init_db, session_scope
-from api.models import Organization
+from api.models import Department, Organization, System
 from api.providers import LLMProviderFactory
 from api.services.department_generator import DepartmentGenerator
 from api.services.organization_generator import OrganizationGenerator
@@ -21,6 +23,8 @@ from api.services.vulnerability_generator import VulnerabilityGenerator
 from api.utils import setup_logger
 
 logger = setup_logger(__name__)
+
+MAX_PARALLEL_REQUESTS = 5
 
 
 class ScenarioOrchestrator:
@@ -100,22 +104,13 @@ class ScenarioOrchestrator:
             organization_name=organization.name, industry=industry, size=size, num_departments=num_departments
         )
 
-        # Step 3: Generate systems for each department
-        for dept in departments:
-            num_systems = self._determine_systems_count(complexity)
-            logger.info(f"Generating {num_systems} systems for department: {dept.name}")
-            systems = await self.system_generator.generate_systems(
-                organization_name=organization.name,
-                department_name=dept.name,
-                department_function=dept.business_function,
-                industry=industry,
-                num_systems=num_systems,
-            )
+        # Steps 3 and 4: departments don't depend on each other, nor do systems,
+        # so generate them side by side, within what a provider tolerates.
+        limit = asyncio.Semaphore(MAX_PARALLEL_REQUESTS)
 
-            # Step 4: Generate vulnerabilities for each system
-            for system in systems:
-                logger.debug(f"Generating vulnerabilities for system: {system.name}")
-                vulnerabilities = await self.vuln_generator.generate_vulnerabilities(
+        async def add_vulnerabilities(system: System) -> None:
+            async with limit:
+                system.vulnerabilities = await self.vuln_generator.generate_vulnerabilities(
                     system_name=system.name,
                     system_type=system.type,
                     os=system.os,
@@ -124,9 +119,18 @@ class ScenarioOrchestrator:
                     focus_areas=focus_areas,
                 )
 
-                system.vulnerabilities = vulnerabilities
+        async def add_systems(dept: Department) -> None:
+            async with limit:
+                dept.systems = await self.system_generator.generate_systems(
+                    organization_name=organization.name,
+                    department_name=dept.name,
+                    department_function=dept.business_function,
+                    industry=industry,
+                    num_systems=self._determine_systems_count(complexity),
+                )
+            await asyncio.gather(*(add_vulnerabilities(system) for system in dept.systems))
 
-            dept.systems = systems
+        await asyncio.gather(*(add_systems(dept) for dept in departments))
 
         organization.departments = departments
 
@@ -137,7 +141,7 @@ class ScenarioOrchestrator:
             organization_name=organization.name,
             industry=industry,
             focus_areas=focus_areas,
-            num_actors=self._determine_threat_actor_count(complexity),
+            num_actors=num_threat_actors,
         )
 
         organization.threat_actors = threat_actors
@@ -174,8 +178,9 @@ class ScenarioOrchestrator:
         if filename is None:
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             safe_name = organization.name.replace(" ", "_").replace("/", "_")
-            filename = f"{safe_name}_{timestamp}.json"
+            filename = f"{safe_name}_{timestamp}_{uuid.uuid4().hex[:6]}.json"
 
+        organization.metadata["filename"] = filename  # Lets clients start a game from it
         payload = organization.model_dump(mode="json")
         with session_scope() as db:
             row = db.get(GeneratedScenarioRow, filename)
@@ -206,7 +211,9 @@ class ScenarioOrchestrator:
             row = db.get(GeneratedScenarioRow, filename)
             if row is None:
                 raise FileNotFoundError(f"Scenario not found: {filename}")
-            return Organization(**row.data)
+            organization = Organization(**row.data)
+            organization.metadata["filename"] = filename
+            return organization
 
     def get_scenario_owner(self, filename: str) -> str | None:
         """Owner of a saved scenario.

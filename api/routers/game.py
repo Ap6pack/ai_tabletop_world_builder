@@ -5,6 +5,8 @@
 Game API router for interactive war gaming sessions.
 """
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -13,10 +15,22 @@ from api.middleware.telemetry import record_game_action
 from api.models import GameResponse, GameState
 from api.routers.access import owned_session, owner_filter, require_scenario_access
 from api.services import GameOrchestrator, ScenarioOrchestrator
+from api.services.game_master_service import GameMasterError
+from api.services.player_view import player_view
 from api.utils import setup_logger
 
 logger = setup_logger(__name__)
 router = APIRouter(prefix="/game", tags=["Game"])
+
+
+def _for_player(response: GameResponse) -> GameResponse:
+    """Remove everything the player has not discovered from a response."""
+    return response.model_copy(
+        update={
+            "game_state": player_view(response.game_state),
+            "new_events": [e for e in response.new_events if not e.hidden],
+        }
+    )
 
 
 # Request/Response models
@@ -33,14 +47,20 @@ class PlayerActionRequest(BaseModel):
     """Request to process player action."""
 
     session_id: str = Field(..., description="Game session ID")
-    action: str = Field(..., description="Player's action", examples=["Check SIEM logs for suspicious activity"])
+    action: str = Field(
+        ...,
+        min_length=1,
+        max_length=2000,
+        description="Player's action",
+        examples=["Check SIEM logs for suspicious activity"],
+    )
 
 
 class EndGameRequest(BaseModel):
     """Request to end a game."""
 
     session_id: str = Field(..., description="Game session ID")
-    status: str = Field("completed", description="Final status (completed, failed)")
+    status: Literal["completed", "failed"] = Field("completed", description="Final status")
 
 
 @router.post("/start", response_model=GameResponse)
@@ -76,11 +96,13 @@ async def start_game(request: StartGameRequest, caller: Caller = Depends(get_cal
             owner_id=caller.user_id,
         )
 
-        return response
+        return _for_player(response)
 
     except FileNotFoundError:
         logger.warning(f"Scenario not found: {request.scenario_filename}")
         raise HTTPException(status_code=404, detail=f"Scenario '{request.scenario_filename}' not found") from None
+    except GameMasterError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Failed to start game: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to start game: {str(e)}") from e
@@ -109,10 +131,12 @@ async def process_action(request: PlayerActionRequest, caller: Caller = Depends(
         response = await game_orchestrator.process_player_action(session_id=request.session_id, action=request.action)
         record_game_action("player_action")
 
-        return response
+        return _for_player(response)
 
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
+    except GameMasterError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to process action: {str(e)}") from e
 
@@ -131,7 +155,7 @@ async def get_game_state(session_id: str, caller: Caller = Depends(get_caller)):
     Raises:
         HTTPException: If session not found
     """
-    return owned_session(session_id, caller)
+    return player_view(owned_session(session_id, caller))
 
 
 @router.post("/hint")
@@ -157,6 +181,8 @@ async def get_hint(session_id: str, caller: Caller = Depends(get_caller)):
 
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
+    except GameMasterError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate hint: {str(e)}") from e
 
@@ -246,7 +272,10 @@ async def complete_objective(
     session_id: str, objective: str, success: bool = True, caller: Caller = Depends(get_caller)
 ):
     """
-    Mark an objective as completed or failed.
+    Mark one of the session's objectives as completed or failed.
+
+    This records the player's own claim and earns no points; the game master
+    awards objectives met through play.
 
     Args:
         session_id: Game session ID
@@ -259,12 +288,19 @@ async def complete_objective(
     Raises:
         HTTPException: If session not found
     """
-    owned_session(session_id, caller)
+    session = owned_session(session_id, caller)
+    # Players see objectives with secrets removed, so match on what they were shown too.
+    shown = player_view(session).objectives
+    match = next((o for o in [*session.objectives, *shown] if objective in (o.id, o.description)), None)
+    if match is None:
+        raise HTTPException(status_code=404, detail="No such objective in this session")
+    if session.status != "in-progress":
+        raise HTTPException(status_code=409, detail="This session has ended")
     try:
         game_orchestrator = GameOrchestrator()
-        game_state = game_orchestrator.complete_objective(session_id=session_id, objective=objective, success=success)
+        game_state = game_orchestrator.complete_objective(session_id=session_id, objective=match.id, success=success)
 
-        return game_state
+        return player_view(game_state)
 
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e

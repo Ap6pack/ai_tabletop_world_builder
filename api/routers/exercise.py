@@ -12,6 +12,7 @@ from api.middleware.auth import Caller, get_caller
 from api.models.exercise_models import ExerciseConfig, ExerciseState, Inject, InjectTrigger, TeamMember
 from api.routers.access import owner_filter, require_scenario_access
 from api.services.exercise_orchestrator import ExerciseOrchestrator
+from api.services.game_master_service import GameMasterError
 from api.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -74,7 +75,7 @@ class JoinExerciseRequest(BaseModel):
 
 
 class SubmitActionRequest(BaseModel):
-    action: str
+    action: str = Field(..., min_length=1, max_length=2000)
     # Only used with auth disabled; with auth on, the seat comes from the login.
     team_id: str | None = None
     member_id: str | None = None
@@ -227,6 +228,8 @@ async def submit_action(exercise_id: str, request: SubmitActionRequest, caller: 
         return result.model_dump(mode="json")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    except GameMasterError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Exercise not found") from None
 
@@ -275,6 +278,8 @@ async def fire_inject(exercise_id: str, request: InjectRequest, caller: Caller =
             "delivered": True,
             "version": state.version,
         }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Exercise not found") from None
 
@@ -286,6 +291,8 @@ async def pause_exercise(exercise_id: str, caller: Caller = Depends(get_caller))
     try:
         state = await orchestrator.pause_exercise(exercise_id)
         return {"exercise_id": exercise_id, "phase": state.phase}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Exercise not found") from None
 

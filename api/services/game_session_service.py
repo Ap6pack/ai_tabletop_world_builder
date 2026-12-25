@@ -6,13 +6,20 @@ Game session service for managing war gaming sessions.
 """
 
 import uuid
-from datetime import datetime
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
 
-from api.db import GameSessionRow, init_db, session_scope
+from api.db import GameSessionRow, init_db, lock_row, session_scope
 from api.models import GameState, IncidentEvent, Inventory, Organization
+
+
+def _event(event_type: str, description: str, severity: str, actor: str = "system") -> IncidentEvent:
+    return IncidentEvent(
+        timestamp=datetime.now(UTC), event_type=event_type, description=description, severity=severity, actor=actor
+    )
 
 
 class GameSessionService:
@@ -22,7 +29,13 @@ class GameSessionService:
         """Initialize the game session service."""
         init_db()
 
-    def create_session(
+    def create_session(self, *args, **kwargs) -> GameState:
+        """Create a session with :meth:`new_state` and store it."""
+        game_state = self.new_state(*args, **kwargs)
+        self.save_session(game_state)
+        return game_state
+
+    def new_state(
         self,
         organization: Organization,
         scenario_type: str,
@@ -31,7 +44,7 @@ class GameSessionService:
         owner_id: str | None = None,
     ) -> GameState:
         """
-        Create a new game session.
+        Build the initial state of a new game session, without storing it.
 
         Args:
             organization: The organization/scenario to use
@@ -62,10 +75,8 @@ class GameSessionService:
             objectives_failed=[],
             status="in-progress",
             owner_id=owner_id,
+            difficulty=difficulty,
         )
-
-        # Save initial state
-        self.save_session(game_state)
 
         return game_state
 
@@ -139,27 +150,50 @@ class GameSessionService:
         Returns:
             The session ID that was saved.
         """
-        timeline = game_state.incident_timeline
-        first_ts = timeline[0].timestamp.isoformat() if timeline else None
-        org_name = game_state.organization.name if game_state.organization else None
-        payload = game_state.model_dump(mode="json")
-
         with session_scope() as db:
             row = db.get(GameSessionRow, game_state.session_id)
             if row is None:
-                row = GameSessionRow(session_id=game_state.session_id, created_at=first_ts)
+                row = GameSessionRow(session_id=game_state.session_id)
                 db.add(row)
-            elif first_ts is not None:
-                row.created_at = first_ts
-            row.owner_id = game_state.owner_id
-            row.status = game_state.status
-            row.player_role = game_state.player_role
-            row.org_name = org_name
-            row.score = game_state.score
-            row.time_elapsed = game_state.time_elapsed
-            row.data = payload
+            self._write_row(row, game_state)
 
         return game_state.session_id
+
+    @staticmethod
+    def _write_row(row: GameSessionRow, game_state: GameState) -> None:
+        timeline = game_state.incident_timeline
+        if timeline:
+            row.created_at = timeline[0].timestamp.isoformat()
+        row.owner_id = game_state.owner_id
+        row.status = game_state.status
+        row.player_role = game_state.player_role
+        row.org_name = game_state.organization.name if game_state.organization else None
+        row.score = game_state.score
+        row.time_elapsed = game_state.time_elapsed
+        row.data = game_state.model_dump(mode="json")
+
+    def mutate(self, session_id: str, change: Callable[[GameState], None]) -> GameState | None:
+        """
+        Apply ``change`` to the stored session in one locked transaction.
+
+        Every update goes through here, so simultaneous actions queue up
+        instead of overwriting each other. Nothing is saved if ``change`` raises.
+
+        Args:
+            session_id: Session ID
+            change: Function that edits the GameState in place (keep it quick: no LLM calls)
+
+        Returns:
+            Updated GameState or None if session not found
+        """
+        with session_scope() as db:
+            row = lock_row(db, GameSessionRow, session_id)
+            if row is None:
+                return None
+            game_state = GameState(**row.data)
+            change(game_state)
+            self._write_row(row, game_state)
+        return game_state
 
     def update_session(self, session_id: str, updates: dict[str, Any]) -> GameState | None:
         """
@@ -172,23 +206,22 @@ class GameSessionService:
         Returns:
             Updated GameState or None if session not found
         """
-        game_state = self.get_session(session_id)
 
-        if game_state is None:
-            return None
+        def change(game_state: GameState) -> None:
+            for key, value in updates.items():
+                if hasattr(game_state, key):
+                    setattr(game_state, key, value)
 
-        # Apply updates
-        for key, value in updates.items():
-            if hasattr(game_state, key):
-                setattr(game_state, key, value)
-
-        # Save updated state
-        self.save_session(game_state)
-
-        return game_state
+        return self.mutate(session_id, change)
 
     def add_event(
-        self, session_id: str, event_type: str, description: str, severity: str, actor: str = "system"
+        self,
+        session_id: str,
+        event_type: str,
+        description: str,
+        severity: str,
+        actor: str = "system",
+        minutes: int = 1,
     ) -> GameState | None:
         """
         Add an event to the incident timeline.
@@ -199,25 +232,17 @@ class GameSessionService:
             description: Event description
             severity: Event severity
             actor: Who caused the event (system, player, threat_actor)
+            minutes: Game time the event takes
 
         Returns:
             Updated GameState or None if session not found
         """
-        game_state = self.get_session(session_id)
 
-        if game_state is None:
-            return None
+        def change(game_state: GameState) -> None:
+            game_state.incident_timeline.append(_event(event_type, description, severity, actor))
+            game_state.time_elapsed += minutes
 
-        event = IncidentEvent(
-            timestamp=datetime.now(), event_type=event_type, description=description, severity=severity, actor=actor
-        )
-
-        game_state.incident_timeline.append(event)
-        game_state.time_elapsed += 1  # Increment time
-
-        self.save_session(game_state)
-
-        return game_state
+        return self.mutate(session_id, change)
 
     def update_inventory(
         self,
@@ -238,36 +263,19 @@ class GameSessionService:
         Returns:
             Updated GameState or None if session not found
         """
-        game_state = self.get_session(session_id)
 
-        if game_state is None:
-            return None
-
-        # Update tools
-        if tool_changes:
-            for tool, change in tool_changes.items():
-                current = game_state.inventory.tools.get(tool, 0)
-                new_value = current + change
+        def change(game_state: GameState) -> None:
+            inventory = game_state.inventory
+            for tool, delta in (tool_changes or {}).items():
+                new_value = inventory.tools.get(tool, 0) + delta
                 if new_value > 0:
-                    game_state.inventory.tools[tool] = new_value
-                elif tool in game_state.inventory.tools:
-                    del game_state.inventory.tools[tool]
+                    inventory.tools[tool] = new_value
+                else:
+                    inventory.tools.pop(tool, None)
+            inventory.access_levels.extend(a for a in access_changes or [] if a not in inventory.access_levels)
+            inventory.credentials.extend(c for c in credential_changes or [] if c not in inventory.credentials)
 
-        # Update access levels
-        if access_changes:
-            for access in access_changes:
-                if access not in game_state.inventory.access_levels:
-                    game_state.inventory.access_levels.append(access)
-
-        # Update credentials
-        if credential_changes:
-            for cred in credential_changes:
-                if cred not in game_state.inventory.credentials:
-                    game_state.inventory.credentials.append(cred)
-
-        self.save_session(game_state)
-
-        return game_state
+        return self.mutate(session_id, change)
 
     def update_score(self, session_id: str, points: int, reason: str) -> GameState | None:
         """
@@ -281,52 +289,43 @@ class GameSessionService:
         Returns:
             Updated GameState or None if session not found
         """
-        game_state = self.get_session(session_id)
 
-        if game_state is None:
-            return None
+        def change(game_state: GameState) -> None:
+            game_state.score += points
+            if abs(points) >= 10:
+                severity = "info" if points > 0 else "low"
+                game_state.incident_timeline.append(
+                    _event("action", f"Score change: {points:+d} points - {reason}", severity)
+                )
 
-        game_state.score += points
-
-        # Add event for significant score changes
-        if abs(points) >= 10:
-            severity = "info" if points > 0 else "low"
-            self.add_event(session_id, "action", f"Score change: {points:+d} points - {reason}", severity, "system")
-
-        self.save_session(game_state)
-
-        return game_state
+        return self.mutate(session_id, change)
 
     def complete_objective(self, session_id: str, objective: str, success: bool = True) -> GameState | None:
         """
-        Mark an objective as completed or failed.
+        Record that the player marked an objective as completed or failed.
+
+        Self-reported results earn no points: only play judged by the game
+        master does, otherwise the after-action report would prove nothing.
 
         Args:
             session_id: Session ID
-            objective: Objective description
+            objective: Objective ID or description
             success: Whether objective was completed successfully
 
         Returns:
             Updated GameState or None if session not found
         """
-        game_state = self.get_session(session_id)
 
-        if game_state is None:
-            return None
+        def change(game_state: GameState) -> None:
+            for known in game_state.objectives:
+                if objective in (known.id, known.description) and known.status in ("pending", "in-progress"):
+                    known.status = "completed" if success else "failed"
+                    known.self_reported = True
+            results = game_state.objectives_completed if success else game_state.objectives_failed
+            if objective not in results:
+                results.append(objective)
 
-        if success:
-            if objective not in game_state.objectives_completed:
-                game_state.objectives_completed.append(objective)
-                self.save_session(game_state)
-                self.update_score(session_id, 25, f"Completed objective: {objective}")
-        else:
-            if objective not in game_state.objectives_failed:
-                game_state.objectives_failed.append(objective)
-                self.save_session(game_state)
-                self.update_score(session_id, -10, f"Failed objective: {objective}")
-
-        # Reload to include score changes from update_score
-        return self.get_session(session_id)
+        return self.mutate(session_id, change)
 
     def end_session(self, session_id: str, status: str = "completed") -> GameState | None:
         """
@@ -339,19 +338,14 @@ class GameSessionService:
         Returns:
             Final GameState or None if session not found
         """
-        game_state = self.get_session(session_id)
 
-        if game_state is None:
-            return None
+        def change(game_state: GameState) -> None:
+            if game_state.status != "in-progress":
+                return  # Already over; keep the original result
+            game_state.status = status
+            game_state.incident_timeline.append(_event("action", f"Session ended - Status: {status}", "info"))
 
-        game_state.status = status
-
-        # Add final event
-        self.add_event(session_id, "action", f"Session ended - Status: {status}", "info", "system")
-
-        self.save_session(game_state)
-
-        return game_state
+        return self.mutate(session_id, change)
 
     def list_sessions(self, status_filter: str | None = None, owner_id: str | None = None) -> list:
         """

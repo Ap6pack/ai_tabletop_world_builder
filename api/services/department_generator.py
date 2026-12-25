@@ -5,12 +5,15 @@
 Department generator service for creating business units within organizations.
 """
 
-import json
 import uuid
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from api.models import Department
 from api.providers import LLMProviderFactory
+from api.utils.llm_json import complete_json, require_items
+
+T = TypeVar("T")
 
 
 class DepartmentGenerator:
@@ -48,14 +51,9 @@ class DepartmentGenerator:
         """
         prompt = self._build_departments_prompt(organization_name, industry, size, num_departments)
 
-        dept_data = await self._generate_with_llm(prompt)
-
-        departments = []
-        for dept_info in dept_data.get("departments", []):
-            department = self._parse_department(dept_info)
-            departments.append(department)
-
-        return departments
+        return await self._generate_with_llm(
+            prompt, lambda data: [self._parse_department(item) for item in require_items(data, "departments")]
+        )
 
     def _build_departments_prompt(self, organization_name: str, industry: str, size: str, num_departments: int) -> str:
         """Build prompt for department generation."""
@@ -89,8 +87,8 @@ IMPORTANT: Respond ONLY with valid JSON. No additional text."""
 
         return prompt
 
-    async def _generate_with_llm(self, prompt: str) -> dict[str, Any]:
-        """Generate content using LLM and parse JSON."""
+    async def _generate_with_llm(self, prompt: str, build: Callable[[dict[str, Any]], T]) -> T:
+        """Ask the model for JSON and turn it into models, retrying unusable replies."""
 
         system_message = """You are generating realistic business departments for cybersecurity training scenarios.
 
@@ -100,23 +98,15 @@ RULES:
 3. Be specific about data types and compliance
 4. Always respond with valid JSON only"""
 
-        result = await self.llm_provider.complete(
-            prompt=prompt, system_message=system_message, temperature=0.7, max_tokens=1500
+        return await complete_json(
+            self.llm_provider,
+            prompt=prompt,
+            system_message=system_message,
+            temperature=0.7,
+            max_tokens=4000,
+            what="department",
+            build=build,
         )
-
-        content = result["content"].strip()
-
-        # Remove markdown code blocks if present
-        if content.startswith("```"):
-            content = content.split("```")[1]
-            if content.startswith("json"):
-                content = content[4:]
-            content = content.strip()
-
-        try:
-            return json.loads(content)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Failed to parse department data: {e}\nOutput: {content}") from e
 
     def _parse_department(self, dept_info: dict[str, Any]) -> Department:
         """Parse department data into Department model."""

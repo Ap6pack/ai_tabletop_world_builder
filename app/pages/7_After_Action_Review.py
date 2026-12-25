@@ -204,7 +204,7 @@ else:
                     st.markdown(f"**Decision Point:** {alt.get('decision_point', 'N/A')}")
                     st.markdown(f"**Original Action:** {alt.get('original_action', 'N/A')}")
                     st.markdown(f"**Suggested Action:** {alt.get('suggested_action', 'N/A')}")
-                    st.markdown(f"**Expected Outcome:** {alt.get('expected_outcome', 'N/A')}")
+                    st.markdown(f"**Why:** {alt.get('expected_outcome', 'N/A')}")
                 with col_right:
                     diff = alt.get("difficulty", "medium")
                     st.markdown(f"**Difficulty:** {DIFFICULTY_LABELS.get(diff, '⚪ Unknown')}")
@@ -281,7 +281,24 @@ else:
         # Export Buttons
         st.markdown("---")
         st.markdown("### Export Data")
-        col_json, col_csv = st.columns(2)
+        col_pdf, col_json, col_csv = st.columns(3)
+
+        with col_pdf:
+            if st.button("Create PDF report", use_container_width=True):
+                try:
+                    resp = http.get(f"{API_BASE_URL}/analytics/export/pdf/{session_id}", timeout=DEFAULT_TIMEOUT)
+                    if resp.status_code == 200:
+                        st.download_button(
+                            label="Download PDF",
+                            data=resp.content,
+                            file_name=f"aar_{session_id}.pdf",
+                            mime="application/pdf",
+                            use_container_width=True,
+                        )
+                    else:
+                        st.error(f"PDF export failed: {resp.status_code}")
+                except requests.RequestException as e:
+                    st.error(f"PDF export failed: {e}")
 
         with col_json:
             if st.button("Export JSON", use_container_width=True):

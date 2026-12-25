@@ -147,7 +147,10 @@ def test_missing_session_everywhere(client):
 
 
 @pytest.fixture
-def finished_session(client, session_id):
+def finished_session(client, session_id, monkeypatch):
+    result = {"narrative": "Blocked.", "category": "containment", "quality": 80, "assessment": "Quick containment"}
+    monkeypatch.setattr(GameMasterService, "process_action", AsyncMock(return_value=result))
+    client.post("/game/action", json={"session_id": session_id, "action": "Block the address"})
     client.post("/game/end", json={"session_id": session_id})
     return session_id
 

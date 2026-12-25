@@ -13,13 +13,27 @@ from datetime import UTC, datetime, timedelta
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from api.db import UserRow, init_db, session_scope
 from api.utils.logger import setup_logger
 from config.settings import settings
 
 logger = setup_logger(__name__)
+
+
+# Deliberately simple: a real address is proven by a confirmation email, not a regex.
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$")
+MAX_EMAIL_CHARS = 320
+
+
+def _normalize_email(email: str) -> str:
+    """Lower-case and validate an email address (raises ValueError)."""
+    email = (email or "").strip().lower()
+    if len(email) > MAX_EMAIL_CHARS or not _EMAIL_RE.match(email):
+        raise ValueError("A valid email address is required")
+    return email
 
 
 def _safe(user: dict) -> dict:
@@ -69,8 +83,7 @@ class AuthService:
             raise ValueError("Username must be at least 3 characters")
         if not re.match(r"^[a-zA-Z0-9_-]+$", username):
             raise ValueError("Username may only contain letters, numbers, hyphens, and underscores")
-        if not email or "@" not in email:
-            raise ValueError("A valid email address is required")
+        email = _normalize_email(email)
         if not password or len(password) < 8:
             raise ValueError("Password must be at least 8 characters")
 
@@ -86,14 +99,18 @@ class AuthService:
             is_active=True,
         )
 
-        with session_scope() as db:
-            if db.scalar(select(UserRow).where(UserRow.username == username)) is not None:
-                raise ValueError(f"Username '{username}' is already taken")
-            if db.scalar(select(UserRow).where(UserRow.email == email)) is not None:
-                raise ValueError(f"Email '{email}' is already registered")
-            db.add(row)
-            db.flush()
-            result = _safe(row.to_dict())
+        try:
+            with session_scope() as db:
+                if db.scalar(select(UserRow).where(UserRow.username == username)) is not None:
+                    raise ValueError(f"Username '{username}' is already taken")
+                if db.scalar(select(UserRow).where(func.lower(UserRow.email) == email)) is not None:
+                    raise ValueError(f"Email '{email}' is already registered")
+                db.add(row)
+                db.flush()
+                result = _safe(row.to_dict())
+        except IntegrityError:
+            # Lost a race with another registration for the same name or email.
+            raise ValueError("Username or email is already registered") from None
 
         logger.info("Registered new user: %s (id=%s)", username, user_id)
         return result
@@ -142,6 +159,8 @@ class AuthService:
         now = datetime.now(UTC)
         payload = {
             "sub": user_id,
+            "type": "access",
+            "ver": self._token_version(user_id),
             "username": username,
             "role": role,
             "iat": now,
@@ -163,6 +182,7 @@ class AuthService:
         payload = {
             "sub": user_id,
             "type": "refresh",
+            "ver": self._token_version(user_id),
             "iat": now,
             "exp": now + timedelta(days=self.refresh_token_expire_days),
         }
@@ -184,6 +204,26 @@ class AuthService:
         except jwt.PyJWTError as exc:
             logger.debug("Token verification failed: %s", exc)
             return None
+
+    def _token_version(self, user_id: str) -> int:
+        with session_scope() as db:
+            return db.scalar(select(UserRow.token_version).where(UserRow.id == user_id)) or 0
+
+    def user_for_token(self, token: str, token_type: str) -> dict | None:
+        """
+        The active user a token currently signs in, or None.
+
+        Rejects tokens of the wrong type (a refresh token is not an access
+        token), tokens issued before the user's last password change, and
+        tokens of deleted or deactivated users.
+        """
+        payload = self.verify_token(token)
+        if payload is None or payload.get("type") != token_type:
+            return None
+        user = self.get_user(payload.get("sub", ""))
+        if user is None or not user["is_active"] or payload.get("ver") != user["token_version"]:
+            return None
+        return user
 
     def get_user(self, user_id: str) -> dict | None:
         """
@@ -227,17 +267,30 @@ class AuthService:
 
         Returns:
             Updated user dict without hashed_password, or None if not found.
+
+        Raises:
+            ValueError: If the new email is invalid or already in use.
         """
-        protected_fields = {"id", "hashed_password", "created_at"}
-        with session_scope() as db:
-            row = db.get(UserRow, user_id)
-            if row is None:
-                return None
-            for key, value in updates.items():
-                if key not in protected_fields and hasattr(row, key):
-                    setattr(row, key, value)
-            db.flush()
-            result = _safe(row.to_dict())
+        protected_fields = {"id", "hashed_password", "created_at", "token_version"}
+        updates = dict(updates)
+        if "email" in updates:
+            updates["email"] = _normalize_email(updates["email"])
+        try:
+            with session_scope() as db:
+                row = db.get(UserRow, user_id)
+                if row is None:
+                    return None
+                if "email" in updates and db.scalar(
+                    select(UserRow.id).where(func.lower(UserRow.email) == updates["email"], UserRow.id != user_id)
+                ):
+                    raise ValueError("That email address is already in use")
+                for key, value in updates.items():
+                    if key not in protected_fields and hasattr(row, key):
+                        setattr(row, key, value)
+                db.flush()
+                result = _safe(row.to_dict())
+        except IntegrityError:
+            raise ValueError("That username or email address is already in use") from None
         logger.info("Updated user: %s", user_id)
         return result
 
@@ -266,6 +319,7 @@ class AuthService:
                 raise ValueError("New password must be at least 8 characters")
 
             row.hashed_password = self._hash_password(new_password)
+            row.token_version = (row.token_version or 0) + 1  # sign out every existing session
 
         logger.info("Password changed for user: %s", user_id)
         return True

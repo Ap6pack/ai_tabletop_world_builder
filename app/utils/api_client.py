@@ -211,9 +211,33 @@ def format_duration(minutes: int) -> str:
     return f"{hours}h"
 
 
+def error_detail(response: requests.Response) -> str:
+    """The API's explanation of a failed request."""
+    with contextlib.suppress(ValueError, AttributeError):
+        detail = response.json().get("detail")
+        if isinstance(detail, str):
+            return detail
+    return f"Request failed ({response.status_code})"
+
+
+def chat_from_session(game_state: dict[str, Any]) -> list[dict[str, str]]:
+    """The conversation of a stored session, as chat messages."""
+    transcript = game_state.get("transcript") or []
+    if transcript:
+        return [
+            {"role": "user" if turn["speaker"] == "player" else "assistant", "content": turn["text"]}
+            for turn in transcript
+        ]
+    # Sessions from before transcripts were kept only have their event timeline.
+    return [
+        {"role": "user" if e.get("actor") == "player" else "assistant", "content": e.get("description", "")}
+        for e in game_state.get("incident_timeline", [])
+    ]
+
+
 def get_status_emoji(status: str) -> str:
     """Get emoji for session status."""
-    return {"in_progress": "🟢", "completed": "✅", "failed": "❌", "pending": "⏳"}.get(status, "⚪")
+    return {"in-progress": "🟢", "completed": "✅", "failed": "❌", "pending": "⏳"}.get(status, "⚪")
 
 
 def get_severity_emoji(severity: str) -> str:

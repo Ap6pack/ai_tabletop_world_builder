@@ -19,6 +19,7 @@ from api.utils.logger import setup_logger
 logger = setup_logger(__name__)
 
 VALID_SCOPES = ["read", "write", "admin"]
+API_KEY_PREFIX = "wg_"
 
 
 class APIKeyService:
@@ -45,7 +46,7 @@ class APIKeyService:
         if invalid:
             raise ValueError(f"Invalid scopes: {invalid}")
 
-        raw_key = "wg_" + secrets.token_hex(32)
+        raw_key = API_KEY_PREFIX + secrets.token_hex(32)
         key_id = str(uuid.uuid4())
 
         row = ApiKeyRow(
