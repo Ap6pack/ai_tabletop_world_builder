@@ -23,6 +23,8 @@ container does it on start). Everyone has to sign in again afterwards.
 
 ### Changed
 
+- Dependencies updated for security fixes (Pillow 13, certifi, Streamlit 1.69), and the
+  unused `kaleido` package removed because it pulled in a vulnerable `orjson`.
 - `/llm/*` is admin-only when `REQUIRE_AUTH=true`.
 - `POST /game/objective` only accepts the session's own objectives and earns no points.
 - Running out of action points delays an action instead of blocking it.
