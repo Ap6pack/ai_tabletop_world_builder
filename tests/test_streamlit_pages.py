@@ -300,3 +300,13 @@ def test_reset_link_sets_a_new_password(backend, ui_imports, auth_on):
     assert not at.exception, [e.message for e in at.exception]
     assert any("changed" in s.value for s in at.success)
     assert auth_service.authenticate("resetuser", "brand-new-pass") is not None
+
+
+def test_chosen_workspace_is_sent_with_requests(ui_imports, monkeypatch):
+    from utils import api_client
+
+    monkeypatch.setattr(api_client, "_session_state", lambda: {"auth_token": "t", "workspace_id": "ws-1"})
+    headers = api_client._auth_headers({"Accept": "application/json"})
+    assert headers == {"Accept": "application/json", "Authorization": "Bearer t", "X-Workspace-Id": "ws-1"}
+    monkeypatch.setattr(api_client, "_session_state", lambda: {"auth_token": "t"})
+    assert "X-Workspace-Id" not in api_client._auth_headers(None)

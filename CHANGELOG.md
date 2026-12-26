@@ -23,6 +23,7 @@ container does it on start). Everyone has to sign in again afterwards.
 - **Extensions.** Modules named in `EXTENSIONS` can add routes, brand PDF reports,
   set usage limits per user, and hear about new games and exercises.
 - PDF reports can carry an organization's logo, colour, name and footer.
+- The web app sends the workspace an add-on's pages chose (`X-Workspace-Id`) with each request.
 - **A real incident behind every game.** Each session has a fixed attacker, entry point
   and route through the company. The game master knows the full scenario, remembers the
   whole conversation, and actions change systems, the attacker, objectives, time, budget
