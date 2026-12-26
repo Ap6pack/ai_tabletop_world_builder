@@ -63,6 +63,8 @@ def _import_users(db, data_dir: Path) -> int:
         row.created_at = d.get("created_at", datetime.now(UTC).isoformat())
         row.role = d.get("role", "user")
         row.is_active = d.get("is_active", True)
+        # Imported accounts predate email confirmation, like existing ones at migration.
+        row.email_verified = d.get("email_verified", True)
         db.merge(row)
         count += 1
     return count

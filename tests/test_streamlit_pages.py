@@ -269,3 +269,34 @@ def test_play_resume_and_review_a_game(backend, ui_imports, sample_organization,
     text = " ".join(m.value for m in review.markdown)
     assert "Block the address" in text and "What really happened" in text
     assert backend.errors == []
+
+
+# ---------------------------------------------------------------------------
+# Links from account emails
+# ---------------------------------------------------------------------------
+
+LOGIN_PAGE = APP_DIR / "pages" / "8_Login.py"
+
+
+def test_confirmation_link_confirms_the_address(backend, ui_imports, auth_on):
+    user = auth_service.register("linkuser", "link@example.com", "password123")
+    at = AppTest.from_file(str(LOGIN_PAGE), default_timeout=30)
+    at.query_params["verify_token"] = auth_service.email_verification_token(user["id"])
+    at.run()
+    assert not at.exception, [e.message for e in at.exception]
+    assert any("confirmed" in s.value for s in at.success)
+    assert auth_service.get_user(user["id"])["email_verified"] is True
+
+
+def test_reset_link_sets_a_new_password(backend, ui_imports, auth_on):
+    auth_service.register("resetuser", "reset@example.com", "password123")
+    _, token = auth_service.password_reset_token("reset@example.com")
+    at = AppTest.from_file(str(LOGIN_PAGE), default_timeout=30)
+    at.query_params["reset_token"] = token
+    at.run()
+    at.text_input(key="reset_new").input("brand-new-pass")
+    at.text_input(key="reset_confirm").input("brand-new-pass")
+    at.button[0].click().run()
+    assert not at.exception, [e.message for e in at.exception]
+    assert any("changed" in s.value for s in at.success)
+    assert auth_service.authenticate("resetuser", "brand-new-pass") is not None

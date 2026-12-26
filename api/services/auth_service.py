@@ -36,6 +36,10 @@ def _normalize_email(email: str) -> str:
     return email
 
 
+class EmailNotVerifiedError(Exception):
+    """The password was right, but the account's email address is not confirmed yet."""
+
+
 def _safe(user: dict) -> dict:
     """Return a user dict without the password hash."""
     return {k: v for k, v in user.items() if k != "hashed_password"}
@@ -138,6 +142,9 @@ class AuthService:
             if not row.is_active:
                 logger.warning("Login attempt for inactive user: %s", username)
                 return None
+
+            if settings.require_email_verification and not row.email_verified:
+                raise EmailNotVerifiedError("Confirm your email address before signing in")
 
             result = _safe(row.to_dict())
 
@@ -271,7 +278,7 @@ class AuthService:
         Raises:
             ValueError: If the new email is invalid or already in use.
         """
-        protected_fields = {"id", "hashed_password", "created_at", "token_version"}
+        protected_fields = {"id", "hashed_password", "created_at", "token_version", "email_verified"}
         updates = dict(updates)
         if "email" in updates:
             updates["email"] = _normalize_email(updates["email"])
@@ -284,6 +291,8 @@ class AuthService:
                     select(UserRow.id).where(func.lower(UserRow.email) == updates["email"], UserRow.id != user_id)
                 ):
                     raise ValueError("That email address is already in use")
+                if "email" in updates and updates["email"] != row.email:
+                    row.email_verified = False  # the new address has to be confirmed again
                 for key, value in updates.items():
                     if key not in protected_fields and hasattr(row, key):
                         setattr(row, key, value)
@@ -323,6 +332,86 @@ class AuthService:
 
         logger.info("Password changed for user: %s", user_id)
         return True
+
+    # ------------------------------------------------------------------
+    # Email confirmation and password reset
+    # ------------------------------------------------------------------
+
+    def _purpose_token(self, payload: dict, lifetime: timedelta) -> str:
+        now = datetime.now(UTC)
+        return jwt.encode({**payload, "iat": now, "exp": now + lifetime}, self.secret_key, algorithm=self.algorithm)
+
+    def email_verification_token(self, user_id: str) -> str:
+        """A link token confirming the user's current email address.
+
+        It names the address, so it stops working if the address changes.
+        """
+        user = self.get_user(user_id)
+        if user is None:
+            raise ValueError("User not found")
+        return self._purpose_token(
+            {"sub": user_id, "type": "verify_email", "email": user["email"]},
+            timedelta(hours=settings.email_verification_expire_hours),
+        )
+
+    def verify_email(self, token: str) -> dict:
+        """Mark the address in ``token`` as confirmed. Raises ValueError if the link is invalid."""
+        payload = self.verify_token(token)
+        if payload is None or payload.get("type") != "verify_email":
+            raise ValueError("This confirmation link is invalid or has expired")
+        with session_scope() as db:
+            row = db.get(UserRow, payload.get("sub", ""))
+            if row is None or not row.is_active or row.email != payload.get("email"):
+                raise ValueError("This confirmation link is invalid or has expired")
+            row.email_verified = True
+            db.flush()
+            result = _safe(row.to_dict())
+        logger.info("Email confirmed for user %s", result["id"])
+        return result
+
+    def password_reset_token(self, email: str) -> tuple[dict, str] | None:
+        """The active user with this email and a reset token for them, or None.
+
+        The token carries the user's token version, which a password change
+        bumps, so each token works once and dies after any password change.
+        """
+        try:
+            email = _normalize_email(email)
+        except ValueError:
+            return None
+        with session_scope() as db:
+            row = db.scalar(select(UserRow).where(func.lower(UserRow.email) == email))
+            if row is None or not row.is_active:
+                return None
+            user = _safe(row.to_dict())
+        token = self._purpose_token(
+            {"sub": user["id"], "type": "password_reset", "ver": user["token_version"]},
+            timedelta(minutes=settings.password_reset_expire_minutes),
+        )
+        return user, token
+
+    def reset_password(self, token: str, new_password: str) -> dict:
+        """Set a new password from a reset token. Signs the user out everywhere.
+
+        Raises ValueError if the token is invalid, used or expired, or the password is too short.
+        """
+        if not new_password or len(new_password) < 8:
+            raise ValueError("New password must be at least 8 characters")
+        payload = self.verify_token(token)
+        if payload is None or payload.get("type") != "password_reset":
+            raise ValueError("This reset link is invalid or has expired")
+        with session_scope() as db:
+            row = db.get(UserRow, payload.get("sub", ""))
+            if row is None or not row.is_active or payload.get("ver") != (row.token_version or 0):
+                raise ValueError("This reset link is invalid or has expired")
+            row.hashed_password = self._hash_password(new_password)
+            row.token_version = (row.token_version or 0) + 1
+            # Following a link sent to the address proves the user controls it.
+            row.email_verified = True
+            db.flush()
+            result = _safe(row.to_dict())
+        logger.info("Password reset for user %s", result["id"])
+        return result
 
     def list_users(self) -> list[dict]:
         """

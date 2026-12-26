@@ -12,6 +12,7 @@ from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBea
 
 from api.services.api_key_service import API_KEY_PREFIX, APIKeyService
 from api.services.auth_service import AuthService
+from api.services.usage_service import set_current_user
 from config.settings import settings
 
 security = HTTPBearer(auto_error=False)
@@ -61,6 +62,7 @@ async def get_current_user(
     Returns None when ``settings.require_auth`` is False (auth disabled).
     Raises 401 when auth is required but the token is missing or invalid.
     """
+    set_current_user(None)
     if not settings.require_auth:
         return None
 
@@ -69,12 +71,14 @@ async def get_current_user(
         user = auth_service.user_for_token(bearer, "access")
         if user is None:
             raise _unauthorized("Invalid or expired token")
-        return user
-
-    raw_key = bearer or api_key
-    if raw_key is None:
-        raise _unauthorized("Authentication required")
-    return _user_for_api_key(raw_key, request)
+    else:
+        raw_key = bearer or api_key
+        if raw_key is None:
+            raise _unauthorized("Authentication required")
+        user = _user_for_api_key(raw_key, request)
+    # AI calls made while serving this request are recorded against this user.
+    set_current_user(user["id"])
+    return user
 
 
 async def require_auth(

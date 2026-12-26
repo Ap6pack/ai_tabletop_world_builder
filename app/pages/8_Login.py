@@ -89,6 +89,49 @@ def logout():
     st.session_state.pop("refresh_token", None)
 
 
+def _post(path: str, payload: dict) -> requests.Response | None:
+    try:
+        return http.post(f"{API_BASE_URL}{path}", json=payload, timeout=DEFAULT_TIMEOUT)
+    except requests.exceptions.ConnectionError:
+        st.error("Cannot connect to API server. Make sure the backend is running.")
+    except Exception as e:
+        st.error(f"Error: {str(e)}")
+    return None
+
+
+# --- Links from account emails ---
+
+verify_token = st.query_params.get("verify_token")
+if verify_token:
+    resp = _post("/auth/verify-email", {"token": verify_token})
+    if resp is not None and resp.status_code == 200:
+        st.success("Your email address is confirmed.")
+    elif resp is not None:
+        st.error(resp.json().get("detail", "This confirmation link didn't work."))
+    del st.query_params["verify_token"]
+
+reset_token = st.query_params.get("reset_token")
+if reset_token:
+    st.title("Choose a new password")
+    with st.form("reset_password_form"):
+        new_pw = st.text_input("New Password", type="password", key="reset_new")
+        confirm_pw = st.text_input("Confirm New Password", type="password", key="reset_confirm")
+        if st.form_submit_button("Set Password", use_container_width=True, type="primary"):
+            if new_pw != confirm_pw:
+                st.error("Passwords do not match.")
+            elif len(new_pw) < 8:
+                st.error("Password must be at least 8 characters.")
+            else:
+                resp = _post("/auth/password-reset", {"token": reset_token, "new_password": new_pw})
+                if resp is not None and resp.status_code == 200:
+                    del st.query_params["reset_token"]
+                    logout()
+                    st.success("Your password has been changed. Sign in with the new password.")
+                elif resp is not None:
+                    st.error(resp.json().get("detail", "This reset link didn't work."))
+    st.stop()
+
+
 # --- Main Page ---
 
 if st.session_state.current_user:
@@ -160,7 +203,7 @@ else:
     st.markdown("Sign in to access your war gaming sessions and analytics.")
     st.markdown("---")
 
-    tab1, tab2 = st.tabs(["Sign In", "Register"])
+    tab1, tab2, tab3 = st.tabs(["Sign In", "Register", "Forgot Password"])
 
     with tab1, st.form("login_form"):
         username = st.text_input("Username")
@@ -188,7 +231,17 @@ else:
             elif len(reg_password) < 8:
                 st.error("Password must be at least 8 characters.")
             elif register(reg_username, reg_email, reg_password, reg_display):
-                st.success("Account created! You can now sign in.")
+                st.success("Account created! We've emailed you a link to confirm your address.")
+
+    with tab3, st.form("forgot_password_form"):
+        forgot_email = st.text_input("Email", key="forgot_email")
+        if st.form_submit_button("Email Me a Reset Link", use_container_width=True):
+            if not forgot_email:
+                st.error("Please enter your email address.")
+            else:
+                resp = _post("/auth/password-reset/request", {"email": forgot_email})
+                if resp is not None and resp.status_code == 202:
+                    st.success(resp.json().get("message", "Check your email for a reset link."))
 
 # Sidebar
 with st.sidebar:

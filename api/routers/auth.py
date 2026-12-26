@@ -9,7 +9,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from api.middleware.auth import require_auth
-from api.services.auth_service import AuthService
+from api.services.account_emails import send_password_reset_email, send_verification_email
+from api.services.auth_service import AuthService, EmailNotVerifiedError
+from api.services.usage_service import usage_summary
 from api.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -55,6 +57,7 @@ class UserResponse(BaseModel):
     display_name: str
     role: str
     created_at: str
+    email_verified: bool = False
 
 
 class ChangePasswordRequest(BaseModel):
@@ -68,6 +71,25 @@ class RefreshRequest(BaseModel):
     """Payload for refreshing an access token."""
 
     refresh_token: str = Field(..., description="Valid refresh token")
+
+
+class VerifyEmailRequest(BaseModel):
+    """Payload for confirming an email address."""
+
+    token: str = Field(..., description="Token from the confirmation link")
+
+
+class PasswordResetRequest(BaseModel):
+    """Payload for asking for a password reset email."""
+
+    email: str = Field(..., description="The account's email address")
+
+
+class PasswordResetConfirm(BaseModel):
+    """Payload for setting a new password from a reset link."""
+
+    token: str = Field(..., description="Token from the reset link")
+    new_password: str = Field(..., min_length=8, description="New password (min 8 chars)")
 
 
 class UpdateProfileRequest(BaseModel):
@@ -101,15 +123,19 @@ async def register(request: RegisterRequest) -> UserResponse:
             password=request.password,
             display_name=request.display_name,
         )
-        return UserResponse(**user)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    send_verification_email(auth_service, user)
+    return UserResponse(**user)
 
 
 @router.post("/login", response_model=TokenResponse)
 async def login(request: LoginRequest) -> TokenResponse:
     """Authenticate and receive a JWT token pair."""
-    user = auth_service.authenticate(request.username, request.password)
+    try:
+        user = auth_service.authenticate(request.username, request.password)
+    except EmailNotVerifiedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -140,6 +166,12 @@ async def get_profile(user: dict = Depends(require_auth)) -> UserResponse:
     return UserResponse(**user)
 
 
+@router.get("/me/usage")
+async def get_usage(user: dict = Depends(require_auth)) -> dict:
+    """The current user's AI token usage this month, and their limits."""
+    return usage_summary(user["id"])
+
+
 @router.put("/me", response_model=UserResponse)
 async def update_profile(
     request: UpdateProfileRequest,
@@ -159,6 +191,8 @@ async def update_profile(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if updated_user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if updated_user["email"] != user["email"]:
+        send_verification_email(auth_service, updated_user)
 
     return UserResponse(**updated_user)
 
@@ -189,3 +223,49 @@ async def change_password(
         )
 
     return {"message": "Password changed successfully", **_issue_tokens(user).model_dump()}
+
+
+@router.post("/verify-email", response_model=UserResponse)
+async def verify_email(request: VerifyEmailRequest) -> UserResponse:
+    """Confirm an email address with the token from the confirmation link."""
+    try:
+        user = auth_service.verify_email(request.token)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return UserResponse(**user)
+
+
+@router.post("/verify-email/resend", status_code=status.HTTP_202_ACCEPTED)
+async def resend_verification(user: dict = Depends(require_auth)) -> dict:
+    """Send the signed-in user a new confirmation link."""
+    if user.get("email_verified"):
+        return {"message": "Your email address is already confirmed"}
+    send_verification_email(auth_service, user)
+    return {"message": "A new confirmation link is on its way"}
+
+
+_RESET_REQUESTED = {"message": "If an account uses that address, a reset link is on its way"}
+
+
+@router.post("/password-reset/request", status_code=status.HTTP_202_ACCEPTED)
+async def request_password_reset(request: PasswordResetRequest) -> dict:
+    """Email a password reset link.
+
+    Always answers the same way, so the endpoint doesn't reveal which
+    addresses have accounts.
+    """
+    found = auth_service.password_reset_token(request.email)
+    if found is not None:
+        user, token = found
+        send_password_reset_email(user, token)
+    return _RESET_REQUESTED
+
+
+@router.post("/password-reset")
+async def reset_password(request: PasswordResetConfirm) -> dict:
+    """Set a new password with the token from the reset link. Signs out every existing session."""
+    try:
+        auth_service.reset_password(request.token, request.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"message": "Your password has been changed. Sign in with the new password."}

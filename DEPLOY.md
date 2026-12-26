@@ -37,6 +37,12 @@ Set these as environment variables (never commit real secrets). See
 | `REDIS_URL` | Optional shared cache/limits | `redis://host:6379/0` |
 | `METRICS_TOKEN` | Bearer token required to read `/metrics` | a random string (or empty to leave it open on a private network) |
 | `API_RELOAD` | Auto-reload (dev only) | `false` |
+| `EMAIL_BACKEND` | `console` logs account emails; `smtp` sends them | `smtp` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `EMAIL_FROM` | Outgoing mail for confirmation and reset links | your mail provider's settings |
+| `PUBLIC_APP_URL` | Web app address used in email links | `https://app.example.com` |
+| `REQUIRE_EMAIL_VERIFICATION` | Block sign-in until the address is confirmed | `true` |
+| `MAX_TOKENS_PER_GAME`, `MAX_TOKENS_PER_EXERCISE`, `MAX_TOKENS_PER_USER_MONTH` | AI usage limits in tokens (0 = none) | set to bound your AI bill |
+| `EXTENSIONS` | Add-on modules to load (comma-separated) | empty unless you run an add-on |
 
 Generate a JWT secret:
 

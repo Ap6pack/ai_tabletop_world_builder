@@ -12,6 +12,17 @@ container does it on start). Everyone has to sign in again afterwards.
 
 ### Added
 
+- **Email confirmation and password reset.** New accounts get a confirmation link; with
+  `REQUIRE_EMAIL_VERIFICATION=true` they can't sign in until they follow it. "Forgot
+  password" emails a one-time link that signs out every session. Changing your email
+  needs a new confirmation. Mail goes through SMTP, or to the log in development.
+- **AI usage tracking and limits.** Every model call's tokens are recorded against the
+  user and the game, exercise or scenario it served (`GET /auth/me/usage`). Optional
+  limits per game, per exercise and per user per month; the next AI action after a
+  limit is reached gets HTTP 429.
+- **Extensions.** Modules named in `EXTENSIONS` can add routes, brand PDF reports,
+  set usage limits per user, and hear about new games and exercises.
+- PDF reports can carry an organization's logo, colour, name and footer.
 - **A real incident behind every game.** Each session has a fixed attacker, entry point
   and route through the company. The game master knows the full scenario, remembers the
   whole conversation, and actions change systems, the attacker, objectives, time, budget

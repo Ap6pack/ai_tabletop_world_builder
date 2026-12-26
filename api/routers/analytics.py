@@ -10,6 +10,7 @@ import io
 from fastapi import APIRouter, Depends, HTTPException, Query
 from starlette.responses import StreamingResponse
 
+from api.extensions import registry
 from api.middleware.auth import Caller, get_caller
 from api.middleware.telemetry import record_aar_generation
 from api.models import AARReport, PerformanceDashboard
@@ -293,7 +294,8 @@ async def export_session_pdf(session_id: str, caller: Caller = Depends(get_calle
         report_dict = report.model_dump(mode="json")
         game_state_dict = game_state.model_dump(mode="json")
 
-        pdf_bytes = report_generator.generate_pdf(report_dict, game_state_dict)
+        branding = registry.branding_for(caller.user_id, game_state_dict)
+        pdf_bytes = report_generator.generate_pdf(report_dict, game_state_dict, branding=branding)
 
         logger.info(f"PDF exported for session {session_id}: {len(pdf_bytes)} bytes", extra={"session_id": session_id})
 
