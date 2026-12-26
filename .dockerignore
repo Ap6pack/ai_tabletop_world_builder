@@ -11,7 +11,11 @@ __pycache__
 .mypy_cache
 .pytest_cache
 .ruff_cache
-data/
+# Runtime state stays out of the image; the reference data the API loads at start goes in.
+data/*
+!data/mitre_attack/
+!data/compliance_frameworks/
+!data/inject_templates/
 *.log
 *.md
 docker-compose*.yml
