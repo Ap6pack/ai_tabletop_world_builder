@@ -16,9 +16,35 @@ from typing import Any
 from fpdf import FPDF
 from fpdf.fonts import FontFace
 
+from api.extensions import Branding
 from api.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
+
+_DEFAULT_ACCENT = (30, 30, 80)
+_DEFAULT_SECTION = (40, 40, 100)
+
+
+class _ReportPDF(FPDF):
+    """FPDF with an accent colour and an optional footer line on every page."""
+
+    accent: tuple[int, int, int] = _DEFAULT_ACCENT
+    section_color: tuple[int, int, int] = _DEFAULT_SECTION
+    footer_text: str = ""
+
+    def footer(self) -> None:  # called by fpdf2 at the end of each page
+        if not self.footer_text:
+            return
+        self.set_y(-12)
+        self.set_font("Helvetica", size=8)
+        self.set_text_color(110, 110, 110)
+        self.cell(0, 6, self.footer_text, align="C")
+        self.set_text_color(0, 0, 0)
+
+
+def _latin1(text: str) -> str:
+    """Core PDF fonts only cover Latin-1; replace anything else rather than fail."""
+    return text.encode("latin-1", "replace").decode("latin-1")
 
 
 class ReportGenerator:
@@ -34,25 +60,40 @@ class ReportGenerator:
         self,
         aar_report: dict[str, Any],
         game_state: dict[str, Any] | None = None,
+        branding: Branding | None = None,
     ) -> bytes:
         """Generate a PDF report from AAR data.
 
         Args:
             aar_report: Serialized AARReport dict.
             game_state: Optional serialized GameState dict for extra context.
+            branding: Optional logo, colour, name and footer of the organization that ran the exercise.
 
         Returns:
             PDF file contents as bytes.
         """
         logger.info(f"Generating PDF report for session {aar_report.get('session_id', 'unknown')}")
 
-        pdf = FPDF()
+        pdf = _ReportPDF()
+        if branding is not None:
+            if branding.primary_color:
+                pdf.accent = branding.primary_color
+                pdf.section_color = branding.primary_color
+            pdf.footer_text = _latin1(branding.footer_text or "")
         pdf.set_auto_page_break(auto=True, margin=15)
         pdf.add_page()
 
         # --- Header ---
+        if branding is not None and branding.logo_png:
+            try:
+                pdf.image(io.BytesIO(branding.logo_png), x=10, y=8, h=14)
+                pdf.set_y(24)
+            except Exception as exc:  # a broken logo must not cost the customer their report
+                logger.warning("Could not draw report logo: %s", exc)
         self._add_header(pdf, "After Action Review Report")
         pdf.set_font(self.font_family, size=10)
+        if branding is not None and branding.organization_name:
+            pdf.cell(0, 6, _latin1(f"Prepared by: {branding.organization_name}"), new_x="LMARGIN", new_y="NEXT")
         pdf.cell(0, 6, f"Session ID: {aar_report.get('session_id', 'N/A')}", new_x="LMARGIN", new_y="NEXT")
         generated_at = aar_report.get("generated_at", "")
         if isinstance(generated_at, datetime):
@@ -174,10 +215,11 @@ class ReportGenerator:
 
     def _add_header(self, pdf: FPDF, title: str) -> None:
         """Add a page header with the given title."""
+        accent = getattr(pdf, "accent", _DEFAULT_ACCENT)
         pdf.set_font(self.font_family, "B", 18)
-        pdf.set_text_color(30, 30, 80)
+        pdf.set_text_color(*accent)
         pdf.cell(0, 12, title, new_x="LMARGIN", new_y="NEXT", align="C")
-        pdf.set_draw_color(30, 30, 80)
+        pdf.set_draw_color(*accent)
         pdf.line(10, pdf.get_y(), 200, pdf.get_y())
         pdf.ln(4)
         pdf.set_text_color(0, 0, 0)
@@ -185,7 +227,7 @@ class ReportGenerator:
     def _add_section(self, pdf: FPDF, title: str) -> None:
         """Add a section heading."""
         pdf.set_font(self.font_family, "B", 13)
-        pdf.set_text_color(40, 40, 100)
+        pdf.set_text_color(*getattr(pdf, "section_color", _DEFAULT_SECTION))
         pdf.cell(0, 9, title, new_x="LMARGIN", new_y="NEXT")
         pdf.set_text_color(0, 0, 0)
 

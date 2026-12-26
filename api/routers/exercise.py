@@ -5,14 +5,16 @@
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from api.extensions import CreatedEvent, registry
 from api.middleware.auth import Caller, get_caller
 from api.models.exercise_models import ExerciseConfig, ExerciseState, Inject, InjectTrigger, TeamMember
 from api.routers.access import owner_filter, require_scenario_access
 from api.services.exercise_orchestrator import ExerciseOrchestrator
 from api.services.game_master_service import GameMasterError
+from api.services.usage_service import ensure_within_limits, usage_subject
 from api.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -94,7 +96,7 @@ class InjectRequest(BaseModel):
 
 
 @router.post("/create", status_code=201)
-async def create_exercise(request: CreateExerciseRequest, caller: Caller = Depends(get_caller)):
+async def create_exercise(request: CreateExerciseRequest, http_request: Request, caller: Caller = Depends(get_caller)):
     """Create a new multi-team exercise; the caller becomes its facilitator."""
     require_scenario_access(request.scenario_filename, caller)
     config = ExerciseConfig(
@@ -107,8 +109,10 @@ async def create_exercise(request: CreateExerciseRequest, caller: Caller = Depen
         max_rounds=request.max_rounds,
         round_time_limit_minutes=request.round_time_limit_minutes,
     )
+    ensure_within_limits(caller.user_id)
     try:
         state = await orchestrator.create_exercise(config, owner_id=caller.user_id)
+        registry.emit_exercise_created(CreatedEvent(caller.user_id, state.exercise_id, dict(http_request.headers)))
         return {
             "exercise_id": state.exercise_id,
             "name": state.name,
@@ -223,8 +227,10 @@ async def submit_action(exercise_id: str, request: SubmitActionRequest, caller: 
         ):
             raise HTTPException(status_code=403, detail="You can only act for your own seat")
         team_id, member_id = team.team_id, member.member_id
+    ensure_within_limits(caller.user_id, "exercise", exercise_id)
     try:
-        result = await orchestrator.submit_team_action(exercise_id, team_id, member_id, request.action)
+        with usage_subject("exercise", exercise_id):
+            result = await orchestrator.submit_team_action(exercise_id, team_id, member_id, request.action)
         return result.model_dump(mode="json")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -243,8 +249,10 @@ async def advance_round(exercise_id: str, facilitator_id: str | None = None, cal
     """
     state = _load(exercise_id)
     _require_facilitator(state, caller)
+    ensure_within_limits(caller.user_id, "exercise", exercise_id)
     try:
-        state = await orchestrator.advance_round(exercise_id, state.facilitator_id)
+        with usage_subject("exercise", exercise_id):
+            state = await orchestrator.advance_round(exercise_id, state.facilitator_id)
         return {
             "exercise_id": exercise_id,
             "current_round": state.current_round,
@@ -271,7 +279,8 @@ async def fire_inject(exercise_id: str, request: InjectRequest, caller: Caller =
         requires_response=request.requires_response,
     )
     try:
-        state = await orchestrator.inject_event(exercise_id, inject)
+        with usage_subject("exercise", exercise_id):
+            state = await orchestrator.inject_event(exercise_id, inject)
         return {
             "exercise_id": exercise_id,
             "inject_id": inject.inject_id,

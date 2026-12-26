@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.db import init_db
+from api.extensions import load_extensions
 from api.middleware.auth import get_current_user
 from api.middleware.cors import allow_credentials, get_cors_origins
 from api.middleware.rate_limit import rate_limit, warn_if_limits_not_shared
@@ -94,6 +95,9 @@ app.include_router(library_router, dependencies=protected)
 app.include_router(integrations_router, dependencies=protected)
 app.include_router(mitre_router, dependencies=protected)
 app.include_router(exercise_router, dependencies=protected)
+
+# Add-on packages named in EXTENSIONS (none by default) add their routers and hooks here.
+load_extensions(app)
 
 
 @app.get("/")

@@ -68,6 +68,33 @@ class Settings(BaseSettings):
     jwt_access_token_expire_minutes: int = 30
     jwt_refresh_token_expire_days: int = 7
 
+    # Email (verification and password reset). "console" logs each message
+    # instead of sending it, for development; "smtp" sends through SMTP_HOST.
+    email_backend: Literal["console", "smtp"] = "console"
+    email_from: str = "no-reply@localhost"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_starttls: bool = True
+    # Base URL of the web app, used to build links in emails.
+    public_app_url: str = "http://localhost:8501"
+    # When True, users must confirm their email address before they can sign in.
+    require_email_verification: bool = False
+    email_verification_expire_hours: int = 48
+    password_reset_expire_minutes: int = 60
+
+    # AI usage limits, in tokens (input plus output). 0 means no limit. A game
+    # or exercise that reaches its limit refuses further AI actions; the action
+    # that crosses the limit still completes, so the overshoot is one action.
+    max_tokens_per_game: int = 0
+    max_tokens_per_exercise: int = 0
+    max_tokens_per_user_month: int = 0
+
+    # Optional extensions (comma-separated module paths), loaded at start-up.
+    # Each module exposes ``register(app, registry)``; see api/extensions.py.
+    extensions: str = ""
+
     # Rate limiting (fixed-window, keyed per authenticated user or client IP).
     # Protects LLM-backed endpoints from abuse. Uses Redis when REDIS_URL is set
     # (shared across instances), otherwise an in-process counter.

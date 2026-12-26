@@ -7,9 +7,10 @@ Game API router for interactive war gaming sessions.
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from api.extensions import CreatedEvent, registry
 from api.middleware.auth import Caller, get_caller
 from api.middleware.telemetry import record_game_action
 from api.models import GameResponse, GameState
@@ -17,6 +18,7 @@ from api.routers.access import owned_session, owner_filter, require_scenario_acc
 from api.services import GameOrchestrator, ScenarioOrchestrator
 from api.services.game_master_service import GameMasterError
 from api.services.player_view import player_view
+from api.services.usage_service import assign_subject, ensure_within_limits, usage_subject
 from api.utils import setup_logger
 
 logger = setup_logger(__name__)
@@ -64,7 +66,7 @@ class EndGameRequest(BaseModel):
 
 
 @router.post("/start", response_model=GameResponse)
-async def start_game(request: StartGameRequest, caller: Caller = Depends(get_caller)):
+async def start_game(request: StartGameRequest, http_request: Request, caller: Caller = Depends(get_caller)):
     """
     Start a new war gaming session.
 
@@ -81,6 +83,7 @@ async def start_game(request: StartGameRequest, caller: Caller = Depends(get_cal
         HTTPException: If scenario not found or game creation fails
     """
     require_scenario_access(request.scenario_filename, caller)
+    ensure_within_limits(caller.user_id)
     try:
         # Load the scenario
         scenario_service = ScenarioOrchestrator()
@@ -88,13 +91,17 @@ async def start_game(request: StartGameRequest, caller: Caller = Depends(get_cal
 
         # Start the game
         game_orchestrator = GameOrchestrator()
-        response = await game_orchestrator.start_new_game(
-            organization=organization,
-            scenario_type=request.scenario_type,
-            player_role=request.player_role,
-            difficulty=request.difficulty,
-            owner_id=caller.user_id,
-        )
+        with usage_subject("game") as scope:
+            response = await game_orchestrator.start_new_game(
+                organization=organization,
+                scenario_type=request.scenario_type,
+                player_role=request.player_role,
+                difficulty=request.difficulty,
+                owner_id=caller.user_id,
+            )
+        session_id = response.game_state.session_id
+        assign_subject(scope, session_id)
+        registry.emit_game_started(CreatedEvent(caller.user_id, session_id, dict(http_request.headers)))
 
         return _for_player(response)
 
@@ -126,9 +133,13 @@ async def process_action(request: PlayerActionRequest, caller: Caller = Depends(
         HTTPException: If session not found or action processing fails
     """
     owned_session(request.session_id, caller)
+    ensure_within_limits(caller.user_id, "game", request.session_id)
     try:
         game_orchestrator = GameOrchestrator()
-        response = await game_orchestrator.process_player_action(session_id=request.session_id, action=request.action)
+        with usage_subject("game", request.session_id):
+            response = await game_orchestrator.process_player_action(
+                session_id=request.session_id, action=request.action
+            )
         record_game_action("player_action")
 
         return _for_player(response)
@@ -173,9 +184,11 @@ async def get_hint(session_id: str, caller: Caller = Depends(get_caller)):
         HTTPException: If session not found or hint generation fails
     """
     owned_session(session_id, caller)
+    ensure_within_limits(caller.user_id, "game", session_id)
     try:
         game_orchestrator = GameOrchestrator()
-        hint = await game_orchestrator.get_hint(session_id)
+        with usage_subject("game", session_id):
+            hint = await game_orchestrator.get_hint(session_id)
 
         return {"hint": hint}
 

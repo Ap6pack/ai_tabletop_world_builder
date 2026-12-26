@@ -5,6 +5,8 @@
 Scenarios API router for generating and managing cybersecurity training scenarios.
 """
 
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -12,6 +14,7 @@ from api.middleware.auth import Caller, get_caller
 from api.models import Organization
 from api.routers.access import owner_filter, require_scenario_access
 from api.services import ScenarioOrchestrator
+from api.services.usage_service import assign_subject, ensure_within_limits, usage_subject
 from api.utils import setup_logger
 from api.utils.llm_json import ModelOutputError
 
@@ -56,20 +59,23 @@ async def generate_scenario(request: GenerateScenarioRequest, caller: Caller = D
 
     The generation process may take 30-60 seconds depending on complexity.
     """
+    ensure_within_limits(caller.user_id)
     try:
         orchestrator = ScenarioOrchestrator()
 
-        organization = await orchestrator.generate_complete_scenario(
-            industry=request.industry,
-            size=request.size,
-            complexity=request.complexity,
-            focus_areas=request.focus_areas,
-            num_departments=request.num_departments,
-        )
+        with usage_subject("scenario") as scope:
+            organization = await orchestrator.generate_complete_scenario(
+                industry=request.industry,
+                size=request.size,
+                complexity=request.complexity,
+                focus_areas=request.focus_areas,
+                num_departments=request.num_departments,
+            )
         organization.metadata["duration_minutes"] = request.duration_minutes
 
         # Auto-save the generated scenario
         filepath = await orchestrator.save_scenario(organization, owner_id=caller.user_id)
+        assign_subject(scope, Path(str(filepath)).name)
         logger.info(f"Generated and saved scenario: {organization.name} -> {filepath}")
 
         return organization

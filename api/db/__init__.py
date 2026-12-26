@@ -29,6 +29,7 @@ from .models import (
     GameSessionRow,
     GeneratedScenarioRow,
     LibraryScenarioRow,
+    UsageRecordRow,
     UserRow,
     WebhookDeliveryRow,
     WebhookRow,
@@ -37,6 +38,7 @@ from .models import (
 __all__ = [
     "Base",
     "UserRow",
+    "UsageRecordRow",
     "GameSessionRow",
     "ExerciseRow",
     "ApiKeyRow",

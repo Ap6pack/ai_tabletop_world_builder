@@ -13,7 +13,7 @@ indexed storage.
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, Index, Integer, String, Text, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -34,6 +34,8 @@ class UserRow(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     # Embedded in every JWT; bumping it signs the user out everywhere.
     token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Set once the user follows the link in their confirmation email.
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     def to_dict(self) -> dict[str, Any]:
         """Full record including the password hash (internal use only)."""
@@ -47,6 +49,7 @@ class UserRow(Base):
             "role": self.role,
             "is_active": self.is_active,
             "token_version": self.token_version,
+            "email_verified": bool(self.email_verified),
         }
 
 
@@ -203,3 +206,24 @@ class AuditChainHeadRow(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     last_hash: Mapped[str] = mapped_column(String(64))
+
+
+class UsageRecordRow(Base):
+    """Tokens used by one AI call, attributed to a user and the game, exercise or scenario it served."""
+
+    __tablename__ = "usage_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    user_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    subject_type: Mapped[str] = mapped_column(String(32), default="other")
+    subject_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Groups the calls made while serving one request, so calls made before a
+    # new game's ID exists can be attributed to it afterwards.
+    scope_id: Mapped[str] = mapped_column(String(64), index=True)
+    provider: Mapped[str] = mapped_column(String(32), default="")
+    model: Mapped[str] = mapped_column(String(128), default="")
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+
+    __table_args__ = (Index("ix_usage_records_subject", "subject_type", "subject_id"),)

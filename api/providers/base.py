@@ -12,17 +12,20 @@ from typing import Any
 
 
 def _instrument(complete):
-    """Wrap a provider's ``complete`` so every LLM call is counted and timed."""
+    """Wrap a provider's ``complete`` so every LLM call is counted, timed and its tokens recorded."""
 
     @functools.wraps(complete)
     async def wrapper(self, *args, **kwargs):
         from api.middleware.telemetry import record_llm_call
+        from api.services.usage_service import record_call
 
         start = time.perf_counter()
         success = False
         try:
             result = await complete(self, *args, **kwargs)
             success = True
+            if isinstance(result, dict):
+                record_call(self.get_provider_name(), result.get("model") or self.get_model_name(), result.get("usage"))
             return result
         finally:
             record_llm_call(self.get_provider_name(), self.get_model_name(), time.perf_counter() - start, success)
