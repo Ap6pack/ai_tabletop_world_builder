@@ -41,9 +41,15 @@ def _session_state():
 
 def _auth_headers(headers: dict | None) -> dict:
     merged = dict(headers or {})
-    token = _session_state().get("auth_token")
+    state = _session_state()
+    token = state.get("auth_token")
     if token and "Authorization" not in merged:
         merged["Authorization"] = f"Bearer {token}"
+    # Set by an add-on's pages when the user chooses a workspace to play in.
+    # The API ignores it unless an extension reads it.
+    workspace_id = state.get("workspace_id")
+    if workspace_id and "X-Workspace-Id" not in merged:
+        merged["X-Workspace-Id"] = str(workspace_id)
     return merged
 
 
