@@ -30,6 +30,61 @@ if "generated_organization" not in st.session_state:
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
+
+def _use_imported(organization: dict) -> None:
+    """Make an imported environment the scenario every other page works from."""
+    st.session_state.generated_organization = organization
+    st.session_state.active_scenario = organization
+    st.session_state.scenario_metadata = {
+        "scenario_type": "incident-response",
+        "difficulty": "intermediate",
+        "duration_minutes": organization.get("metadata", {}).get("duration_minutes", 60),
+        "focus_areas": [],
+        "player_role": "soc-analyst",
+    }
+
+
+def _import_environment(body: bytes) -> None:
+    response = http.post(
+        f"{API_BASE_URL}/scenarios/import",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        timeout=DEFAULT_TIMEOUT,
+    )
+    if response.status_code == 201:
+        organization = response.json()
+        _use_imported(organization)
+        st.success(f"Imported {organization['name']}. Review it below or open the Scenario Editor.")
+    else:
+        st.error(f"Couldn't import it: {error_detail(response)}")
+
+
+with st.expander("Use your own environment instead"):
+    st.markdown(
+        "Describe your own systems in a JSON file and play against them. No AI writes or reads the file "
+        "when you import it. Leave out anything confidential, or use sanitized names. To keep play on "
+        "your machine too, choose Ollama in Settings."
+    )
+    try:
+        example = http.get(f"{API_BASE_URL}/scenarios/example-environment", timeout=DEFAULT_TIMEOUT)
+        if example.status_code == 200:
+            st.download_button(
+                "Download the example file",
+                data=example.content,
+                file_name="my-environment.json",
+                mime="application/json",
+            )
+    except requests.exceptions.RequestException:
+        example = None
+    uploaded = st.file_uploader("Your environment file", type=["json"])
+    col_a, col_b = st.columns(2)
+    with col_a:
+        if st.button("Import my file", disabled=uploaded is None, use_container_width=True):
+            _import_environment(uploaded.getvalue())
+    with col_b:
+        if st.button("Import the example", disabled=example is None, use_container_width=True):
+            _import_environment(example.content)
+
 # Scenario configuration
 st.markdown("### Scenario Configuration")
 
@@ -196,7 +251,7 @@ if st.session_state.generated_organization:
         st.metric("Security Posture", org.get("security_posture", "Unknown").capitalize())
     with col3:
         st.metric("Departments", len(org.get("departments", [])))
-        st.metric("Systems", len(org.get("systems", [])))
+        st.metric("Systems", len(systems))
 
     # Organization details
     with st.expander("Organization Details", expanded=True):

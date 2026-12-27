@@ -1,0 +1,77 @@
+{
+  "name": "Example Freight Co",
+  "description": "A made-up regional freight company. Copy this file, swap in your own (sanitized) systems, and import it.",
+  "industry": "Transportation",
+  "size": "medium",
+  "security_posture": "defined",
+  "compliance_frameworks": ["SOC 2", "PCI DSS"],
+  "departments": [
+    {
+      "name": "IT Operations",
+      "business_function": "Runs identity, email and the network",
+      "data_classification": "confidential",
+      "systems": [
+        {
+          "name": "Identity provider",
+          "type": "cloud-service",
+          "description": "Single sign-on and MFA for every employee",
+          "criticality": "critical",
+          "security_controls": ["MFA", "Conditional access"],
+          "vulnerabilities": [
+            {
+              "name": "Legacy authentication still allowed",
+              "description": "Older mail clients can sign in without MFA",
+              "severity": "high",
+              "exploitation_complexity": "easy",
+              "remediation": "Block legacy authentication protocols"
+            }
+          ]
+        },
+        {
+          "name": "VPN gateway",
+          "type": "network-device",
+          "os": "Vendor appliance firmware",
+          "criticality": "high",
+          "services": ["SSL VPN"]
+        }
+      ]
+    },
+    {
+      "name": "Dispatch",
+      "business_function": "Schedules drivers and tracks shipments",
+      "data_classification": "internal",
+      "systems": [
+        {
+          "name": "Dispatch app",
+          "type": "application",
+          "description": "Web app drivers and dispatchers use all day",
+          "criticality": "critical",
+          "vulnerabilities": [
+            {
+              "name": "Outdated web framework",
+              "severity": "medium",
+              "remediation": "Upgrade to a supported release"
+            }
+          ]
+        },
+        {
+          "name": "Shipment database",
+          "type": "database",
+          "criticality": "high",
+          "security_controls": ["Encryption at rest", "Nightly backups"]
+        }
+      ]
+    }
+  ],
+  "threat_actors": [
+    {
+      "name": "Ransomware affiliate",
+      "description": "Buys access from brokers and encrypts what it can reach",
+      "motivation": "Money",
+      "sophistication": "organized-crime",
+      "ttps": ["Valid accounts", "Remote services", "Data encrypted for impact"],
+      "attack_techniques": ["T1078", "T1021", "T1486"]
+    }
+  ],
+  "metadata": {"duration_minutes": 60}
+}

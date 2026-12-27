@@ -5,21 +5,26 @@
 Scenarios API router for generating and managing cybersecurity training scenarios.
 """
 
+import json
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from api.middleware.auth import Caller, get_caller
 from api.models import Organization
 from api.routers.access import owner_filter, require_scenario_access
 from api.services import ScenarioOrchestrator
+from api.services.environment_import import EnvironmentImportError, normalize_environment
 from api.services.usage_service import assign_subject, ensure_within_limits, usage_subject
 from api.utils import setup_logger
 from api.utils.llm_json import ModelOutputError
 
 logger = setup_logger(__name__)
 router = APIRouter(prefix="/scenarios", tags=["Scenarios"])
+
+MAX_ENVIRONMENT_BYTES = 2 * 1024 * 1024
+EXAMPLE_ENVIRONMENT = Path("scenarios/examples/environment.example.json")
 
 
 # Request/Response models
@@ -86,6 +91,56 @@ async def generate_scenario(request: GenerateScenarioRequest, caller: Caller = D
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Scenario generation failed: {str(e)}") from e
+
+
+async def _environment_from(request: Request) -> Organization:
+    """Read and check a scenario sent as JSON, without any AI."""
+    body = await request.body()
+    if len(body) > MAX_ENVIRONMENT_BYTES:
+        raise HTTPException(status_code=413, detail="The file is larger than 2 MB.")
+    try:
+        data = json.loads(body or b"null")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="The file isn't valid JSON.") from None
+    try:
+        return normalize_environment(data)
+    except EnvironmentImportError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+
+
+@router.get("/example-environment")
+async def example_environment():
+    """A small made-up environment to copy as the starting point for your own."""
+    return json.loads(EXAMPLE_ENVIRONMENT.read_text(encoding="utf-8"))
+
+
+@router.post("/import", response_model=Organization, status_code=201)
+async def import_scenario(request: Request, caller: Caller = Depends(get_caller)):
+    """
+    Save a scenario you wrote yourself, such as a sanitized copy of your own environment.
+
+    Missing ids and descriptions are filled in. No AI is called, so nothing in the
+    file leaves the server until a game is played with it.
+    """
+    organization = await _environment_from(request)
+    organization.metadata["source"] = "imported"
+    filename = await ScenarioOrchestrator().save_scenario(organization, owner_id=caller.user_id)
+    logger.info(f"Imported scenario: {organization.name} -> {filename}")
+    return organization
+
+
+@router.put("/{filename}", response_model=Organization)
+async def update_scenario(filename: str, request: Request, caller: Caller = Depends(get_caller)):
+    """Replace a saved scenario with an edited version, keeping its name and owner."""
+    require_scenario_access(filename, caller)
+    orchestrator = ScenarioOrchestrator()
+    previous = await orchestrator.load_scenario(filename)
+    organization = await _environment_from(request)
+    source = previous.metadata.get("source")
+    if source:
+        organization.metadata["source"] = source
+    await orchestrator.save_scenario(organization, filename=filename)
+    return organization
 
 
 @router.get("/industries", response_model=list[str])

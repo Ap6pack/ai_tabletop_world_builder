@@ -12,6 +12,11 @@ container does it on start). Everyone has to sign in again afterwards.
 
 ### Added
 
+- **Play against your own environment.** Import a JSON description of your own systems
+  (`POST /scenarios/import`, or **Use your own environment instead** in the Scenario
+  Builder). Only names are required; ids and other fields get defaults, and no AI is
+  called on import. An example file is in `scenarios/examples/`, and the guide is
+  `docs/BRING_YOUR_OWN_ENVIRONMENT.md`.
 - **Email confirmation and password reset.** New accounts get a confirmation link; with
   `REQUIRE_EMAIL_VERIFICATION=true` they can't sign in until they follow it. "Forgot
   password" emails a one-time link that signs out every session. Changing your email
@@ -48,6 +53,11 @@ container does it on start). Everyone has to sign in again afterwards.
 
 ### Fixed
 
+- **Scenario Editor edits now reach the game.** Saving used to change only the page's
+  copy, so games started from the saved file without your edits. The editor now saves
+  through `PUT /scenarios/{filename}`, edits systems and weaknesses inside their
+  departments, and offers only values the scenario format accepts.
+- The Scenario Builder's Systems count always showed 0.
 - Simultaneous actions no longer overwrite each other (SQLite, PostgreSQL and Redis).
 - Refresh tokens were accepted as access tokens; deactivated users and old sessions kept
   access after deactivation or a password change; emails were not validated.
