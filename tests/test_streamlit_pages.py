@@ -310,3 +310,60 @@ def test_chosen_workspace_is_sent_with_requests(ui_imports, monkeypatch):
     assert headers == {"Accept": "application/json", "Authorization": "Bearer t", "X-Workspace-Id": "ws-1"}
     monkeypatch.setattr(api_client, "_session_state", lambda: {"auth_token": "t"})
     assert "X-Workspace-Id" not in api_client._auth_headers(None)
+
+
+# ---------------------------------------------------------------------------
+# Bringing your own environment
+# ---------------------------------------------------------------------------
+
+
+def _click(at, label):
+    next(b for b in at.button if b.label == label).click().run()
+    assert not at.exception, [e.message for e in at.exception]
+
+
+def test_builder_imports_the_example_environment(backend, ui_imports):
+    at = AppTest.from_file(str(APP_DIR / "pages" / "1_Scenario_Builder.py"), default_timeout=30).run()
+    _click(at, "Import the example")
+    assert ("POST", "/scenarios/import") in backend.calls
+    org = at.session_state["generated_organization"]
+    assert org["name"] == "Example Freight Co"
+    assert at.session_state["active_scenario"]["metadata"]["filename"] == org["metadata"]["filename"]
+
+
+def test_editor_saves_changes_that_the_game_then_uses(backend, ui_imports):
+    imported = backend.client.post(
+        "/scenarios/import", json=backend.client.get("/scenarios/example-environment").json()
+    ).json()
+    filename = imported["metadata"]["filename"]
+
+    at = AppTest.from_file(str(APP_DIR / "pages" / "5_Scenario_Editor.py"), default_timeout=30)
+    at.session_state["generated_organization"] = imported
+    at.run()
+    assert not at.exception, [e.message for e in at.exception]
+
+    next(t for t in at.text_input if t.label == "Organization name").set_value("Freight Co, my copy").run()
+    _click(at, "➕ Add threat actor")
+    new_actor = next(t for t in at.text_input if t.label == "Name" and t.value == "")
+    new_actor.set_value("Insider").run()
+    _click(at, "💾 Save changes")
+
+    saved = backend.client.get(f"/scenarios/{filename}").json()
+    assert saved["name"] == "Freight Co, my copy"
+    assert [a["name"] for a in saved["threat_actors"]] == ["Ransomware affiliate", "Insider"]
+    assert at.session_state["active_scenario"]["name"] == "Freight Co, my copy"
+    assert [c for c in backend.errors if c[2] >= 400] == []
+
+
+def test_editor_reports_what_the_server_refused(backend, ui_imports):
+    imported = backend.client.post(
+        "/scenarios/import", json=backend.client.get("/scenarios/example-environment").json()
+    ).json()
+    at = AppTest.from_file(str(APP_DIR / "pages" / "5_Scenario_Editor.py"), default_timeout=30)
+    at.session_state["generated_organization"] = imported
+    at.run()
+    for _ in range(2):
+        _click(at, "🗑️ Remove department")
+    _click(at, "💾 Save changes")
+    assert any("at least one system" in e.value for e in at.error)
+    assert backend.client.get(f"/scenarios/{imported['metadata']['filename']}").json()["name"] == imported["name"]

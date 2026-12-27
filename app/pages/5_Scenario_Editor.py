@@ -2,649 +2,393 @@
 # Copyright 2026 Adam Rhys Heaton (Ap6pack) and contributors
 # SPDX-License-Identifier: Apache-2.0
 """
-Streamlit Scenario Editor Page - Customize generated scenarios before use.
+Streamlit Scenario Editor Page - change a saved scenario and save it back.
+
+Edits go to the server, so the game you start afterwards plays the edited
+version. The fields and choices match the scenario format the API checks.
 """
 
 import copy
+import json
 import os
 import sys
+import uuid
 
 import requests
 import streamlit as st
 
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from utils.api_client import http
+from utils.api_client import error_detail, http
 
 from config import API_BASE_URL, DEFAULT_TIMEOUT
 
 st.set_page_config(page_title="Scenario Editor", page_icon="✏️", layout="wide")
 
+SIZES = ["small", "medium", "large", "enterprise"]
+POSTURES = ["immature", "developing", "defined", "managed", "optimized"]
+CLASSIFICATIONS = ["public", "internal", "confidential", "restricted"]
+SYSTEM_TYPES = ["server", "workstation", "network-device", "application", "database", "cloud-service"]
+CRITICALITY = ["critical", "high", "medium", "low"]
+SEVERITY = ["critical", "high", "medium", "low", "info"]
+COMPLEXITY = ["easy", "moderate", "hard"]
+SOPHISTICATION = ["nation-state", "organized-crime", "hacktivist", "script-kiddie"]
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+def _lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _start_editing(organization: dict) -> None:
+    """Edit a fresh copy; a new revision gives every field a fresh key."""
+    st.session_state.editing_scenario = copy.deepcopy(organization)
+    st.session_state.original_scenario = copy.deepcopy(organization)
+    st.session_state.editor_rev = st.session_state.get("editor_rev", 0) + 1
+
+
+def _key(*parts) -> str:
+    return "-".join(str(p) for p in (st.session_state.editor_rev, *parts))
+
+
+def _choice(label: str, options: list[str], current, key: str) -> str:
+    index = options.index(current) if current in options else 0
+    return st.selectbox(label, options, index=index, key=key)
+
+
+def _save(scenario: dict) -> bool:
+    """Save the edited scenario on the server. Returns True when it was saved."""
+    filename = scenario.get("metadata", {}).get("filename")
+    if filename:
+        response = http.put(f"{API_BASE_URL}/scenarios/{filename}", json=scenario, timeout=DEFAULT_TIMEOUT)
+        ok = response.status_code == 200
+    else:
+        response = http.post(f"{API_BASE_URL}/scenarios/import", json=scenario, timeout=DEFAULT_TIMEOUT)
+        ok = response.status_code == 201
+    if not ok:
+        st.error(f"Couldn't save: {error_detail(response)}")
+        return False
+    saved = response.json()
+    st.session_state.generated_organization = saved
+    st.session_state.active_scenario = saved
+    _start_editing(saved)
+    return True
+
+
 st.title("✏️ Scenario Editor")
-st.markdown("Customize your scenario before starting the war game")
+st.markdown("Change a scenario, including one you imported, then save it before you play")
 st.markdown("---")
 
-# Initialize session state for editing
-if "editing_scenario" not in st.session_state:
-    st.session_state.editing_scenario = None
-if "original_scenario" not in st.session_state:
-    st.session_state.original_scenario = None
+organization = st.session_state.get("generated_organization")
 
-# Check if there's a scenario to edit
-if not st.session_state.get("generated_organization"):
-    st.info("💡 No scenario loaded in memory. Load a saved scenario or generate a new one.")
-
-    # Show saved scenarios
+if not organization:
+    st.info("💡 No scenario loaded. Load a saved scenario or create one in the Scenario Builder.")
     st.markdown("### 📚 Saved Scenarios")
-
     try:
         response = http.get(f"{API_BASE_URL}/scenarios/list", timeout=DEFAULT_TIMEOUT)
         if response.status_code == 200:
             scenarios = response.json()
-
-            if scenarios:
-                st.markdown(f"**{len(scenarios)} saved scenario(s) found:**")
-
-                for scenario in scenarios:
-                    col1, col2, col3 = st.columns([3, 1, 1])
-
-                    with col1:
-                        st.markdown(f"**{scenario['name']}**")
-                        st.caption(
-                            f"{scenario['industry']} • {scenario['size']} • Created: {scenario['created_at'][:10]}"
-                        )
-
-                    with col2:
-                        if st.button("✏️ Edit", key=f"edit_{scenario['filename']}", use_container_width=True):
-                            # Load scenario for editing
-                            load_response = http.get(
-                                f"{API_BASE_URL}/scenarios/{scenario['filename']}", timeout=DEFAULT_TIMEOUT
-                            )
-                            if load_response.status_code == 200:
-                                st.session_state.generated_organization = load_response.json()
-                                st.rerun()
-                            else:
-                                st.error(f"Failed to load scenario: {load_response.status_code}")
-
-                    with col3:
-                        if st.button("🗑️ Delete", key=f"delete_{scenario['filename']}", use_container_width=True):
-                            # Delete scenario
-                            delete_response = http.delete(
-                                f"{API_BASE_URL}/scenarios/{scenario['filename']}", timeout=DEFAULT_TIMEOUT
-                            )
-                            if delete_response.status_code == 200:
-                                st.success(f"✅ Deleted {scenario['name']}")
-                                st.rerun()
-                            else:
-                                st.error(f"Failed to delete scenario: {delete_response.status_code}")
-
-                    st.markdown("---")
-            else:
+            if not scenarios:
                 st.info("No saved scenarios found.")
+            for item in scenarios:
+                col1, col2, col3 = st.columns([3, 1, 1])
+                with col1:
+                    st.markdown(f"**{item['name']}**")
+                    st.caption(f"{item['industry']} • {item['size']} • Created: {item['created_at'][:10]}")
+                with col2:
+                    if st.button("✏️ Edit", key=f"edit_{item['filename']}", use_container_width=True):
+                        loaded = http.get(f"{API_BASE_URL}/scenarios/{item['filename']}", timeout=DEFAULT_TIMEOUT)
+                        if loaded.status_code == 200:
+                            st.session_state.generated_organization = loaded.json()
+                            st.rerun()
+                        else:
+                            st.error(f"Failed to load scenario: {error_detail(loaded)}")
+                with col3:
+                    if st.button("🗑️ Delete", key=f"delete_{item['filename']}", use_container_width=True):
+                        deleted = http.delete(f"{API_BASE_URL}/scenarios/{item['filename']}", timeout=DEFAULT_TIMEOUT)
+                        if deleted.status_code == 200:
+                            st.success(f"✅ Deleted {item['name']}")
+                            st.rerun()
+                        else:
+                            st.error(f"Failed to delete scenario: {error_detail(deleted)}")
+                st.markdown("---")
         else:
             st.warning(f"Failed to load scenarios (HTTP {response.status_code})")
     except requests.exceptions.RequestException:
         st.error("Network error: Could not connect to API server")
-    except Exception as e:
-        st.error(f"Error loading scenarios: {str(e)}")
 
-    st.markdown("---")
-    col1, col2, col3 = st.columns([1, 1, 1])
+    if st.button("📋 Go to Scenario Builder", type="primary"):
+        st.switch_page("pages/1_Scenario_Builder.py")
+    st.stop()
+
+# A different scenario was loaded since the last edit: start over with it.
+editing = st.session_state.get("editing_scenario")
+if editing is None or editing.get("metadata", {}).get("filename") != organization.get("metadata", {}).get("filename"):
+    _start_editing(organization)
+
+scenario = st.session_state.editing_scenario
+st.info(f"📝 Editing: **{scenario.get('name', 'Unnamed Organization')}**")
+
+tab_org, tab_systems, tab_actors, tab_json = st.tabs(
+    ["🏢 Organization", "💻 Departments & Systems", "👤 Threat Actors", "🧾 JSON"]
+)
+
+with tab_org:
+    col1, col2 = st.columns(2)
+    with col1:
+        scenario["name"] = st.text_input("Organization name", value=scenario.get("name", ""), key=_key("org", "name"))
+        scenario["industry"] = st.text_input(
+            "Industry", value=scenario.get("industry", ""), key=_key("org", "industry")
+        )
+        scenario["size"] = _choice("Size", SIZES, scenario.get("size"), _key("org", "size"))
+        scenario["security_posture"] = _choice(
+            "Security posture", POSTURES, scenario.get("security_posture"), _key("org", "posture")
+        )
     with col2:
-        if st.button("📋 Go to Scenario Builder", use_container_width=True, type="primary"):
-            st.switch_page("pages/1_Scenario_Builder.py")
-else:
-    # Initialize editing scenario if not already done
-    if st.session_state.editing_scenario is None:
-        st.session_state.editing_scenario = copy.deepcopy(st.session_state.generated_organization)
-        st.session_state.original_scenario = copy.deepcopy(st.session_state.generated_organization)
+        scenario["description"] = st.text_area(
+            "Description", value=scenario.get("description", ""), height=150, key=_key("org", "desc")
+        )
+        scenario["compliance_frameworks"] = _lines(
+            st.text_area(
+                "Compliance frameworks (one per line)",
+                value="\n".join(scenario.get("compliance_frameworks", [])),
+                key=_key("org", "frameworks"),
+            )
+        )
 
-    scenario = st.session_state.editing_scenario
+with tab_systems:
+    departments = scenario.setdefault("departments", [])
+    for dept in list(departments):
+        dept.setdefault("id", _new_id("dept"))
+        did = dept["id"]
+        with st.expander(f"🏬 {dept.get('name') or 'New department'}", expanded=False):
+            dept["name"] = st.text_input("Department name", value=dept.get("name", ""), key=_key(did, "name"))
+            dept["business_function"] = st.text_input(
+                "What it does", value=dept.get("business_function", ""), key=_key(did, "function")
+            )
+            dept["data_classification"] = _choice(
+                "Data classification", CLASSIFICATIONS, dept.get("data_classification"), _key(did, "class")
+            )
+            dept["description"] = st.text_area(
+                "Description", value=dept.get("description", ""), key=_key(did, "desc"), height=68
+            )
 
-    # Show what's being edited
-    st.info(f"📝 Editing: **{scenario.get('name', 'Unnamed Organization')}**")
+            systems = dept.setdefault("systems", [])
+            for system in list(systems):
+                system.setdefault("id", _new_id("sys"))
+                sid = system["id"]
+                st.markdown(f"#### 💻 {system.get('name') or 'New system'}")
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    system["name"] = st.text_input("System name", value=system.get("name", ""), key=_key(sid, "name"))
+                    system["os"] = (
+                        st.text_input("Operating system", value=system.get("os") or "", key=_key(sid, "os")) or None
+                    )
+                with c2:
+                    system["type"] = _choice("Type", SYSTEM_TYPES, system.get("type"), _key(sid, "type"))
+                    system["criticality"] = _choice(
+                        "Criticality", CRITICALITY, system.get("criticality"), _key(sid, "crit")
+                    )
+                with c3:
+                    system["security_controls"] = _lines(
+                        st.text_area(
+                            "Security controls (one per line)",
+                            value="\n".join(system.get("security_controls", [])),
+                            key=_key(sid, "controls"),
+                            height=100,
+                        )
+                    )
+                system["description"] = st.text_input(
+                    "Description", value=system.get("description", ""), key=_key(sid, "desc")
+                )
 
-    # Tabs for different editing sections
-    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
-        [
-            "🏢 Organization",
-            "🏬 Departments",
-            "💻 Systems",
-            "🔓 Vulnerabilities",
-            "👤 Threat Actors",
-            "🎯 Game Objectives",
-        ]
+                vulns = system.setdefault("vulnerabilities", [])
+                for vuln in list(vulns):
+                    vuln.setdefault("id", _new_id("vuln"))
+                    vid = vuln["id"]
+                    v1, v2, v3, v4 = st.columns([3, 1, 1, 1])
+                    with v1:
+                        vuln["name"] = st.text_input("Weakness", value=vuln.get("name", ""), key=_key(vid, "name"))
+                    with v2:
+                        vuln["severity"] = _choice("Severity", SEVERITY, vuln.get("severity"), _key(vid, "sev"))
+                    with v3:
+                        vuln["exploitation_complexity"] = _choice(
+                            "Effort to exploit", COMPLEXITY, vuln.get("exploitation_complexity"), _key(vid, "cx")
+                        )
+                    with v4:
+                        vuln["cve_id"] = (
+                            st.text_input("CVE (optional)", value=vuln.get("cve_id") or "", key=_key(vid, "cve"))
+                            or None
+                        )
+                    w1, w2 = st.columns([5, 1])
+                    with w1:
+                        vuln["remediation"] = st.text_input(
+                            "Fix", value=vuln.get("remediation", ""), key=_key(vid, "fix")
+                        )
+                    with w2:
+                        if st.button("Remove weakness", key=_key(vid, "del")):
+                            vulns.remove(vuln)
+                            st.rerun()
+                    vuln.setdefault("description", "")
+                    vuln.setdefault("affected_systems", [sid])
+
+                b1, b2 = st.columns(2)
+                with b1:
+                    if st.button("➕ Add weakness", key=_key(sid, "add-vuln")):
+                        vulns.append(
+                            {
+                                "id": _new_id("vuln"),
+                                "name": "",
+                                "description": "",
+                                "severity": "medium",
+                                "exploitation_complexity": "moderate",
+                                "remediation": "",
+                                "affected_systems": [sid],
+                            }
+                        )
+                        st.rerun()
+                with b2:
+                    if st.button("🗑️ Remove system", key=_key(sid, "del")):
+                        systems.remove(system)
+                        st.rerun()
+                st.markdown("---")
+
+            d1, d2 = st.columns(2)
+            with d1:
+                if st.button("➕ Add system", key=_key(did, "add-sys")):
+                    systems.append(
+                        {
+                            "id": _new_id("sys"),
+                            "name": "",
+                            "description": "",
+                            "type": "server",
+                            "criticality": "medium",
+                            "vulnerabilities": [],
+                        }
+                    )
+                    st.rerun()
+            with d2:
+                if st.button("🗑️ Remove department", key=_key(did, "del")):
+                    departments.remove(dept)
+                    st.rerun()
+
+    if st.button("➕ Add department", key=_key("add-dept")):
+        departments.append(
+            {
+                "id": _new_id("dept"),
+                "name": "",
+                "description": "",
+                "business_function": "",
+                "data_classification": "internal",
+                "systems": [],
+            }
+        )
+        st.rerun()
+
+with tab_actors:
+    actors = scenario.setdefault("threat_actors", [])
+    for actor in list(actors):
+        actor.setdefault("id", _new_id("ta"))
+        aid = actor["id"]
+        with st.expander(f"👤 {actor.get('name') or 'New threat actor'}", expanded=False):
+            actor["name"] = st.text_input("Name", value=actor.get("name", ""), key=_key(aid, "name"))
+            actor["description"] = st.text_area(
+                "Description", value=actor.get("description", ""), key=_key(aid, "desc"), height=68
+            )
+            c1, c2 = st.columns(2)
+            with c1:
+                actor["motivation"] = st.text_input(
+                    "Motivation", value=actor.get("motivation", ""), key=_key(aid, "motive")
+                )
+                actor["sophistication"] = _choice(
+                    "Sophistication", SOPHISTICATION, actor.get("sophistication"), _key(aid, "soph")
+                )
+            with c2:
+                actor["attack_techniques"] = _lines(
+                    st.text_area(
+                        "MITRE ATT&CK technique IDs (one per line)",
+                        value="\n".join(actor.get("attack_techniques", [])),
+                        key=_key(aid, "techniques"),
+                        height=100,
+                    )
+                )
+            actor["ttps"] = _lines(
+                st.text_area(
+                    "How they operate (one per line)",
+                    value="\n".join(actor.get("ttps", [])),
+                    key=_key(aid, "ttps"),
+                    height=100,
+                )
+            )
+            if st.button("🗑️ Remove threat actor", key=_key(aid, "del")):
+                actors.remove(actor)
+                st.rerun()
+
+    if st.button("➕ Add threat actor", key=_key("add-actor")):
+        actors.append(
+            {
+                "id": _new_id("ta"),
+                "name": "",
+                "description": "",
+                "motivation": "",
+                "sophistication": "organized-crime",
+                "ttps": [],
+                "attack_techniques": [],
+            }
+        )
+        st.rerun()
+
+with tab_json:
+    st.caption("Edit the whole scenario as JSON, for anything the other tabs don't cover.")
+    raw = st.text_area("Scenario JSON", value=json.dumps(scenario, indent=2), height=400, key=_key("json"))
+    if st.button("Apply JSON", key=_key("apply-json")):
+        try:
+            parsed = json.loads(raw)
+        except ValueError as e:
+            st.error(f"That isn't valid JSON: {e}")
+            parsed = None
+        if parsed is not None and not isinstance(parsed, dict):
+            st.error("The scenario must be a JSON object.")
+        elif parsed is not None:
+            parsed.setdefault("metadata", {})["filename"] = scenario.get("metadata", {}).get("filename")
+            st.session_state.editing_scenario = parsed
+            st.session_state.editor_rev += 1
+            st.rerun()
+
+st.markdown("---")
+col1, col2, col3, col4 = st.columns(4)
+with col1:
+    if st.button("↩️ Undo unsaved changes", use_container_width=True):
+        _start_editing(st.session_state.original_scenario)
+        st.rerun()
+with col2:
+    if st.button("💾 Save changes", use_container_width=True, type="primary") and _save(scenario):
+        st.success("✅ Saved. Games you start now use this version.")
+with col3:
+    if st.button("🎮 Save & Start War Game", use_container_width=True, type="primary") and _save(scenario):
+        st.switch_page("pages/2_War_Game.py")
+with col4:
+    st.download_button(
+        "⬇️ Download as JSON",
+        data=json.dumps(scenario, indent=2),
+        file_name=f"{(scenario.get('name') or 'scenario').replace(' ', '_')}.json",
+        mime="application/json",
+        use_container_width=True,
     )
 
-    # ===== TAB 1: Organization Details =====
-    with tab1:
-        st.markdown("### Organization Profile")
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            new_name = st.text_input("Organization Name", value=scenario.get("name", ""), key="edit_org_name")
-
-            new_industry = st.selectbox(
-                "Industry",
-                [
-                    "Financial Services",
-                    "Healthcare",
-                    "Technology",
-                    "Manufacturing",
-                    "Retail",
-                    "Government",
-                    "Education",
-                    "Energy/Utilities",
-                ],
-                index=[
-                    "Financial Services",
-                    "Healthcare",
-                    "Technology",
-                    "Manufacturing",
-                    "Retail",
-                    "Government",
-                    "Education",
-                    "Energy/Utilities",
-                ].index(scenario.get("industry", "Technology")),
-            )
-
-            new_size = st.selectbox(
-                "Size",
-                ["small", "medium", "large", "enterprise"],
-                index=["small", "medium", "large", "enterprise"].index(scenario.get("size", "medium")),
-            )
-
-        with col2:
-            new_security_posture = st.selectbox(
-                "Security Posture",
-                ["weak", "developing", "mature", "advanced"],
-                index=["weak", "developing", "mature", "advanced"].index(
-                    scenario.get("security_posture", "developing")
-                ),
-            )
-
-            new_description = st.text_area(
-                "Description", value=scenario.get("description", ""), height=150, key="edit_org_desc"
-            )
-
-        if st.button("💾 Save Organization Changes", type="primary"):
-            scenario["name"] = new_name
-            scenario["industry"] = new_industry
-            scenario["size"] = new_size
-            scenario["security_posture"] = new_security_posture
-            scenario["description"] = new_description
-            st.success("✅ Organization details updated!")
-            st.rerun()
-
-    # ===== TAB 2: Departments =====
-    with tab2:
-        st.markdown("### Departments")
-
-        departments = scenario.get("departments", [])
-
-        # Display existing departments
-        for idx, dept in enumerate(departments):
-            with st.expander(f"📂 {dept.get('name', 'Unnamed Department')}", expanded=False):
-                col1, col2 = st.columns([3, 1])
-
-                with col1:
-                    dept_name = st.text_input("Department Name", value=dept.get("name", ""), key=f"dept_name_{idx}")
-
-                    dept_desc = st.text_area(
-                        "Description", value=dept.get("description", ""), key=f"dept_desc_{idx}", height=80
-                    )
-
-                    dept_function = st.text_input(
-                        "Business Function", value=dept.get("business_function", ""), key=f"dept_func_{idx}"
-                    )
-
-                    dept_classification = st.selectbox(
-                        "Data Classification",
-                        ["public", "internal", "confidential", "restricted"],
-                        index=["public", "internal", "confidential", "restricted"].index(
-                            dept.get("data_classification", "internal")
-                        ),
-                        key=f"dept_class_{idx}",
-                    )
-
-                with col2:
-                    st.markdown("**Actions:**")
-                    if st.button("💾 Save", key=f"save_dept_{idx}", use_container_width=True):
-                        departments[idx]["name"] = dept_name
-                        departments[idx]["description"] = dept_desc
-                        departments[idx]["business_function"] = dept_function
-                        departments[idx]["data_classification"] = dept_classification
-                        # Update session state
-                        st.session_state.editing_scenario["departments"] = departments
-                        st.success(f"✅ Saved {dept_name}")
-                        st.rerun()
-
-                    if st.button("🗑️ Delete", key=f"del_dept_{idx}", use_container_width=True):
-                        departments.pop(idx)
-                        st.session_state.editing_scenario["departments"] = departments
-                        st.success("✅ Deleted department")
-                        st.rerun()
-
-        # Add new department
-        st.markdown("---")
-        st.markdown("### ➕ Add New Department")
-        with st.form("add_department"):
-            new_dept_name = st.text_input("Department Name")
-            new_dept_desc = st.text_area("Description")
-            new_dept_func = st.text_input("Business Function")
-            new_dept_class = st.selectbox("Data Classification", ["public", "internal", "confidential", "restricted"])
-
-            if st.form_submit_button("Add Department"):
-                new_dept = {
-                    "id": f"dept_{len(departments) + 1}",
-                    "name": new_dept_name,
-                    "description": new_dept_desc,
-                    "business_function": new_dept_func,
-                    "data_classification": new_dept_class,
-                    "systems": [],
-                }
-                departments.append(new_dept)
-                st.session_state.editing_scenario["departments"] = departments
-                st.success(f"✅ Added {new_dept_name}")
-                st.rerun()
-
-    # ===== TAB 3: Systems =====
-    with tab3:
-        st.markdown("### IT Systems")
-
-        systems = scenario.get("systems", [])
-
-        # Display existing systems
-        for idx, sys in enumerate(systems):
-            with st.expander(f"💻 {sys.get('name', 'Unnamed System')}", expanded=False):
-                col1, col2 = st.columns([3, 1])
-
-                with col1:
-                    sys_name = st.text_input("System Name", value=sys.get("name", ""), key=f"sys_name_{idx}")
-
-                    sys_type = st.selectbox(
-                        "Type",
-                        ["server", "workstation", "database", "web-application", "cloud-service", "network-device"],
-                        index=[
-                            "server",
-                            "workstation",
-                            "database",
-                            "web-application",
-                            "cloud-service",
-                            "network-device",
-                        ].index(sys.get("type", "server"))
-                        if sys.get("type")
-                        in ["server", "workstation", "database", "web-application", "cloud-service", "network-device"]
-                        else 0,
-                        key=f"sys_type_{idx}",
-                    )
-
-                    sys_os = st.text_input(
-                        "Operating System", value=sys.get("operating_system", ""), key=f"sys_os_{idx}"
-                    )
-
-                    sys_crit = st.selectbox(
-                        "Criticality",
-                        ["low", "medium", "high", "critical"],
-                        index=["low", "medium", "high", "critical"].index(sys.get("criticality", "medium")),
-                        key=f"sys_crit_{idx}",
-                    )
-
-                with col2:
-                    st.markdown("**Actions:**")
-                    if st.button("💾 Save", key=f"save_sys_{idx}", use_container_width=True):
-                        systems[idx]["name"] = sys_name
-                        systems[idx]["type"] = sys_type
-                        systems[idx]["operating_system"] = sys_os
-                        systems[idx]["criticality"] = sys_crit
-                        # Update session state
-                        st.session_state.editing_scenario["systems"] = systems
-                        st.success(f"✅ Saved {sys_name}")
-                        st.rerun()
-
-                    if st.button("🗑️ Delete", key=f"del_sys_{idx}", use_container_width=True):
-                        systems.pop(idx)
-                        st.session_state.editing_scenario["systems"] = systems
-                        st.success("✅ Deleted system")
-                        st.rerun()
-
-        # Add new system
-        st.markdown("---")
-        st.markdown("### ➕ Add New System")
-        with st.form("add_system"):
-            col1, col2 = st.columns(2)
-            with col1:
-                new_sys_name = st.text_input("System Name")
-                new_sys_type = st.selectbox(
-                    "Type", ["server", "workstation", "database", "web-application", "cloud-service", "network-device"]
-                )
-            with col2:
-                new_sys_os = st.text_input("Operating System")
-                new_sys_crit = st.selectbox("Criticality", ["low", "medium", "high", "critical"])
-
-            if st.form_submit_button("Add System"):
-                new_sys = {
-                    "id": f"sys_{len(systems) + 1}",
-                    "name": new_sys_name,
-                    "type": new_sys_type,
-                    "operating_system": new_sys_os,
-                    "criticality": new_sys_crit,
-                    "vulnerabilities": [],
-                }
-                systems.append(new_sys)
-                st.session_state.editing_scenario["systems"] = systems
-                st.success(f"✅ Added {new_sys_name}")
-                st.rerun()
-
-    # ===== TAB 4: Vulnerabilities =====
-    with tab4:
-        st.markdown("### Vulnerabilities")
-
-        vulnerabilities = scenario.get("vulnerabilities", [])
-
-        # Display existing vulnerabilities
-        for idx, vuln in enumerate(vulnerabilities):
-            severity_emoji = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🟢"}
-            with st.expander(
-                f"{severity_emoji.get(vuln.get('severity'), '⚪')} {vuln.get('name', 'Unnamed Vulnerability')}",
-                expanded=False,
-            ):
-                col1, col2 = st.columns([3, 1])
-
-                with col1:
-                    vuln_name = st.text_input("Vulnerability Name", value=vuln.get("name", ""), key=f"vuln_name_{idx}")
-
-                    vuln_desc = st.text_area(
-                        "Description", value=vuln.get("description", ""), key=f"vuln_desc_{idx}", height=80
-                    )
-
-                    col_a, col_b, col_c = st.columns(3)
-                    with col_a:
-                        vuln_severity = st.selectbox(
-                            "Severity",
-                            ["low", "medium", "high", "critical"],
-                            index=["low", "medium", "high", "critical"].index(vuln.get("severity", "medium")),
-                            key=f"vuln_sev_{idx}",
-                        )
-                    with col_b:
-                        vuln_cve = st.text_input(
-                            "CVE ID (optional)", value=vuln.get("cve_id", ""), key=f"vuln_cve_{idx}"
-                        )
-                    with col_c:
-                        vuln_exploitable = st.checkbox(
-                            "Exploitable", value=vuln.get("exploitable", True), key=f"vuln_exp_{idx}"
-                        )
-
-                with col2:
-                    st.markdown("**Actions:**")
-                    if st.button("💾 Save", key=f"save_vuln_{idx}", use_container_width=True):
-                        vulnerabilities[idx]["name"] = vuln_name
-                        vulnerabilities[idx]["description"] = vuln_desc
-                        vulnerabilities[idx]["severity"] = vuln_severity
-                        vulnerabilities[idx]["cve_id"] = vuln_cve if vuln_cve else None
-                        vulnerabilities[idx]["exploitable"] = vuln_exploitable
-                        # Update session state
-                        st.session_state.editing_scenario["vulnerabilities"] = vulnerabilities
-                        st.success("✅ Saved vulnerability")
-                        st.rerun()
-
-                    if st.button("🗑️ Delete", key=f"del_vuln_{idx}", use_container_width=True):
-                        vulnerabilities.pop(idx)
-                        st.session_state.editing_scenario["vulnerabilities"] = vulnerabilities
-                        st.success("✅ Deleted vulnerability")
-                        st.rerun()
-
-        # Add new vulnerability
-        st.markdown("---")
-        st.markdown("### ➕ Add New Vulnerability")
-        with st.form("add_vulnerability"):
-            new_vuln_name = st.text_input("Vulnerability Name")
-            new_vuln_desc = st.text_area("Description")
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                new_vuln_sev = st.selectbox("Severity", ["low", "medium", "high", "critical"])
-            with col2:
-                new_vuln_cve = st.text_input("CVE ID (optional)")
-            with col3:
-                new_vuln_exp = st.checkbox("Exploitable", value=True)
-
-            if st.form_submit_button("Add Vulnerability"):
-                new_vuln = {
-                    "id": f"vuln_{len(vulnerabilities) + 1}",
-                    "name": new_vuln_name,
-                    "description": new_vuln_desc,
-                    "severity": new_vuln_sev,
-                    "cve_id": new_vuln_cve if new_vuln_cve else None,
-                    "exploitable": new_vuln_exp,
-                    "affected_systems": [],
-                }
-                vulnerabilities.append(new_vuln)
-                st.session_state.editing_scenario["vulnerabilities"] = vulnerabilities
-                st.success("✅ Added vulnerability")
-                st.rerun()
-
-    # ===== TAB 5: Threat Actors =====
-    with tab5:
-        st.markdown("### Threat Actors")
-
-        threat_actors = scenario.get("threat_actors", [])
-
-        # Display existing threat actors
-        for idx, actor in enumerate(threat_actors):
-            with st.expander(f"👤 {actor.get('name', 'Unnamed Threat Actor')}", expanded=False):
-                col1, col2 = st.columns([3, 1])
-
-                with col1:
-                    actor_name = st.text_input(
-                        "Threat Actor Name", value=actor.get("name", ""), key=f"actor_name_{idx}"
-                    )
-
-                    actor_desc = st.text_area(
-                        "Description", value=actor.get("description", ""), key=f"actor_desc_{idx}", height=80
-                    )
-
-                    col_a, col_b = st.columns(2)
-                    with col_a:
-                        actor_motivation = st.selectbox(
-                            "Motivation",
-                            ["financial", "espionage", "hacktivism", "nation-state", "insider"],
-                            index=["financial", "espionage", "hacktivism", "nation-state", "insider"].index(
-                                actor.get("motivation", "financial")
-                            )
-                            if actor.get("motivation")
-                            in ["financial", "espionage", "hacktivism", "nation-state", "insider"]
-                            else 0,
-                            key=f"actor_mot_{idx}",
-                        )
-                    with col_b:
-                        actor_soph = st.selectbox(
-                            "Sophistication",
-                            ["low", "medium-low", "medium", "medium-high", "high", "nation-state"],
-                            index=["low", "medium-low", "medium", "medium-high", "high", "nation-state"].index(
-                                actor.get("sophistication", "medium")
-                            )
-                            if actor.get("sophistication")
-                            in ["low", "medium-low", "medium", "medium-high", "high", "nation-state"]
-                            else 2,
-                            key=f"actor_soph_{idx}",
-                        )
-
-                    # TTPs editing
-                    st.markdown("**TTPs (Tactics, Techniques, Procedures):**")
-                    ttps_text = st.text_area(
-                        "One per line", value="\n".join(actor.get("ttps", [])), key=f"actor_ttps_{idx}", height=100
-                    )
-
-                with col2:
-                    st.markdown("**Actions:**")
-                    if st.button("💾 Save", key=f"save_actor_{idx}", use_container_width=True):
-                        threat_actors[idx]["name"] = actor_name
-                        threat_actors[idx]["description"] = actor_desc
-                        threat_actors[idx]["motivation"] = actor_motivation
-                        threat_actors[idx]["sophistication"] = actor_soph
-                        threat_actors[idx]["ttps"] = [ttp.strip() for ttp in ttps_text.split("\n") if ttp.strip()]
-                        # Update session state
-                        st.session_state.editing_scenario["threat_actors"] = threat_actors
-                        st.success(f"✅ Saved {actor_name}")
-                        st.rerun()
-
-                    if st.button("🗑️ Delete", key=f"del_actor_{idx}", use_container_width=True):
-                        threat_actors.pop(idx)
-                        st.session_state.editing_scenario["threat_actors"] = threat_actors
-                        st.success("✅ Deleted threat actor")
-                        st.rerun()
-
-        # Add new threat actor
-        st.markdown("---")
-        st.markdown("### ➕ Add New Threat Actor")
-        with st.form("add_threat_actor"):
-            new_actor_name = st.text_input("Threat Actor Name")
-            new_actor_desc = st.text_area("Description")
-            col1, col2 = st.columns(2)
-            with col1:
-                new_actor_mot = st.selectbox(
-                    "Motivation", ["financial", "espionage", "hacktivism", "nation-state", "insider"]
-                )
-            with col2:
-                new_actor_soph = st.selectbox(
-                    "Sophistication", ["low", "medium-low", "medium", "medium-high", "high", "nation-state"]
-                )
-            new_actor_ttps = st.text_area("TTPs (one per line)")
-
-            if st.form_submit_button("Add Threat Actor"):
-                new_actor = {
-                    "id": f"threat_{len(threat_actors) + 1}",
-                    "name": new_actor_name,
-                    "description": new_actor_desc,
-                    "motivation": new_actor_mot,
-                    "sophistication": new_actor_soph,
-                    "ttps": [ttp.strip() for ttp in new_actor_ttps.split("\n") if ttp.strip()],
-                    "targets": [],
-                }
-                threat_actors.append(new_actor)
-                st.session_state.editing_scenario["threat_actors"] = threat_actors
-                st.success(f"✅ Added {new_actor_name}")
-                st.rerun()
-
-    # ===== TAB 6: Game Objectives =====
-    with tab6:
-        st.markdown("### Game Objectives")
-        st.info("Define custom objectives for players to complete during the war game.")
-
-        # Initialize objectives if not present
-        if "objectives" not in scenario:
-            scenario["objectives"] = []
-
-        objectives = scenario["objectives"]
-
-        # Display existing objectives
-        for idx, obj in enumerate(objectives):
-            col1, col2 = st.columns([4, 1])
-            with col1:
-                obj_text = st.text_input(
-                    f"Objective {idx + 1}",
-                    value=obj if isinstance(obj, str) else obj.get("description", ""),
-                    key=f"obj_{idx}",
-                )
-            with col2:
-                st.markdown("<br>", unsafe_allow_html=True)
-                if st.button("🗑️", key=f"del_obj_{idx}"):
-                    objectives.pop(idx)
-                    st.session_state.editing_scenario["objectives"] = objectives
-                    st.rerun()
-
-            # Update objective text
-            if isinstance(obj, str):
-                objectives[idx] = obj_text
-            else:
-                objectives[idx]["description"] = obj_text
-
-        # Add new objective
-        st.markdown("---")
-        with st.form("add_objective"):
-            new_obj = st.text_input("New Objective")
-            if st.form_submit_button("➕ Add Objective"):
-                objectives.append(new_obj)
-                st.session_state.editing_scenario["objectives"] = objectives
-                st.success("✅ Added objective")
-                st.rerun()
-
-        # Suggested objectives
-        st.markdown("---")
-        st.markdown("### 💡 Suggested Objectives")
-        suggestions = [
-            "Identify the initial infection vector",
-            "Contain the threat within 30 minutes",
-            "Preserve critical business systems",
-            "Collect forensic evidence",
-            "Notify relevant stakeholders",
-            "Implement remediation measures",
-            "Prevent data exfiltration",
-            "Restore normal operations",
-        ]
-
-        cols = st.columns(2)
-        for i, suggestion in enumerate(suggestions):
-            with cols[i % 2]:
-                if (
-                    st.button(f"➕ {suggestion}", key=f"sugg_{i}", use_container_width=True)
-                    and suggestion not in objectives
-                ):
-                    objectives.append(suggestion)
-                    st.session_state.editing_scenario["objectives"] = objectives
-                    st.success(f"✅ Added: {suggestion}")
-                    st.rerun()
-
-    # ===== Action Buttons =====
-    st.markdown("---")
-    col1, col2, col3, col4 = st.columns(4)
-
-    with col1:
-        if st.button("↩️ Revert All Changes", use_container_width=True):
-            st.session_state.editing_scenario = copy.deepcopy(st.session_state.original_scenario)
-            st.success("✅ Reverted to original scenario")
-            st.rerun()
-
-    with col2:
-        if st.button("💾 Save & Continue", use_container_width=True, type="primary"):
-            # Save the edited scenario back
-            st.session_state.generated_organization = copy.deepcopy(st.session_state.editing_scenario)
-            st.success("✅ Scenario saved!")
-            st.info("You can now start the war game with your customized scenario.")
-
-    with col3:
-        if st.button("🎮 Save & Start War Game", use_container_width=True, type="primary"):
-            # Save and switch to war game
-            st.session_state.generated_organization = copy.deepcopy(st.session_state.editing_scenario)
-            st.session_state.active_scenario = copy.deepcopy(st.session_state.editing_scenario)
-            st.switch_page("pages/2_War_Game.py")
-
-    with col4:
-        if st.button("❌ Cancel", use_container_width=True):
-            st.switch_page("pages/1_Scenario_Builder.py")
-
-# Sidebar
 with st.sidebar:
     st.markdown("## Navigation")
-
     if st.button("🏠 Home", use_container_width=True):
         st.switch_page("Home.py")
-
     if st.button("📋 Scenario Builder", use_container_width=True):
         st.switch_page("pages/1_Scenario_Builder.py")
-
     st.markdown("---")
-
-    st.markdown("## Editing Tips")
+    st.markdown("## Tips")
     st.markdown("""
-    - **Organization**: Basic profile info
-    - **Departments**: Business units
-    - **Systems**: IT infrastructure
-    - **Vulnerabilities**: Security weaknesses
-    - **Threat Actors**: Adversaries
-    - **Objectives**: Game goals
-
-    Changes are saved per-tab. Use the
-    bottom buttons to finalize or revert.
+    - Changes stay on this page until you **Save**.
+    - Weaknesses are what the attacker can use to get in or move on.
+    - Leave out anything confidential, or use sanitized names.
     """)

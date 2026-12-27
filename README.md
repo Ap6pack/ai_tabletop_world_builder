@@ -222,6 +222,10 @@ Go to **Scenario Builder** page:
 - Select player role (SOC Analyst, CISO, etc.)
 - Click "Generate Scenario"
 
+To play against your own systems instead, open **Use your own environment instead** on
+the same page and import a JSON description of them. See
+[docs/BRING_YOUR_OWN_ENVIRONMENT.md](docs/BRING_YOUR_OWN_ENVIRONMENT.md).
+
 ### 3. Start War Game
 
 From the generated scenario:
