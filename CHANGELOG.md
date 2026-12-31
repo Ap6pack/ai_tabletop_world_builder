@@ -26,7 +26,8 @@ container does it on start). Everyone has to sign in again afterwards.
   limits per game, per exercise and per user per month; the next AI action after a
   limit is reached gets HTTP 429.
 - **Extensions.** Modules named in `EXTENSIONS` can add routes, brand PDF reports,
-  set usage limits per user, and hear about new games and exercises.
+  set usage limits per user, charge AI usage to a shared account with its own monthly
+  limit, and hear about new games and exercises.
 - PDF reports can carry an organization's logo, colour, name and footer.
 - The web app sends the workspace an add-on's pages chose (`X-Workspace-Id`) with each request.
 - **A real incident behind every game.** Each session has a fixed attacker, entry point
@@ -42,6 +43,8 @@ container does it on start). Everyone has to sign in again afterwards.
 
 - Dependencies updated for security fixes (Pillow 13, certifi, Streamlit 1.69), and the
   unused `kaleido` package removed because it pulled in a vulnerable `orjson`.
+- Reading the platform settings (`GET /settings/current`, `/settings/storage/stats`, and the
+  Settings page) is admin-only when `REQUIRE_AUTH=true`.
 - `/llm/*` is admin-only when `REQUIRE_AUTH=true`.
 - `POST /game/objective` only accepts the session's own objectives and earns no points.
 - Running out of action points delays an action instead of blocking it.

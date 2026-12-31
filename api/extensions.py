@@ -11,6 +11,8 @@ called once. It can add routers to ``app`` and register hooks here:
   report, or None to leave it to the next hook (the default is unbranded).
 - ``usage_limits`` hooks return :class:`UsageLimits` for a user, or None to use
   the limits from settings.
+- ``usage_accounts`` hooks name the shared account (e.g. a customer) that pays for
+  an AI call, with its monthly limit, or return None if nobody else does.
 - ``game_started`` and ``exercise_created`` listeners are told about each new
   game or exercise, with the request headers that created it.
 
@@ -50,6 +52,28 @@ class UsageLimits:
 
 
 @dataclass(frozen=True)
+class UsageRequest:
+    """AI work about to be done or just done: who asked, what for, and with which request headers."""
+
+    user_id: str | None
+    subject_type: str | None = None
+    # None while a new game or scenario is still being created.
+    subject_id: str | None = None
+    headers: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class UsageAccount:
+    """A shared account that AI tokens are charged to."""
+
+    account_id: str
+    # Tokens everyone charged to this account may use per calendar month; 0 means no limit.
+    per_month: int = 0
+    # Limits for work charged to this account, instead of the user's own.
+    limits: UsageLimits | None = None
+
+
+@dataclass(frozen=True)
 class CreatedEvent:
     """A game or exercise that was just created."""
 
@@ -64,6 +88,7 @@ class ExtensionRegistry:
 
     branding: list[Callable[[str | None, dict[str, Any]], Branding | None]] = field(default_factory=list)
     usage_limits: list[Callable[[str | None], UsageLimits | None]] = field(default_factory=list)
+    usage_accounts: list[Callable[[UsageRequest], UsageAccount | None]] = field(default_factory=list)
     game_started: list[Callable[[CreatedEvent], None]] = field(default_factory=list)
     exercise_created: list[Callable[[CreatedEvent], None]] = field(default_factory=list)
     loaded: list[str] = field(default_factory=list)
@@ -88,6 +113,14 @@ class ExtensionRegistry:
             per_user_month=settings.max_tokens_per_user_month,
         )
 
+    def usage_account_for(self, request: UsageRequest) -> UsageAccount | None:
+        """The first account a hook returns for this work, or None."""
+        for hook in self.usage_accounts:
+            result = hook(request)
+            if result is not None:
+                return result
+        return None
+
     def _emit(self, listeners: list[Callable[[CreatedEvent], None]], event: CreatedEvent) -> None:
         for listener in listeners:
             try:
@@ -105,6 +138,7 @@ class ExtensionRegistry:
         """Remove every hook (tests)."""
         self.branding.clear()
         self.usage_limits.clear()
+        self.usage_accounts.clear()
         self.game_started.clear()
         self.exercise_created.clear()
         self.loaded.clear()

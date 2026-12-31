@@ -17,6 +17,17 @@ st.title("Platform Settings")
 st.markdown("Configure LLM providers, content policies, and system preferences")
 st.markdown("---")
 
+# On a shared server only administrators see or change these.
+try:
+    settings_response = http.get(f"{API_BASE_URL}/settings/current", timeout=DEFAULT_TIMEOUT)
+    if settings_response.status_code == 403:
+        st.info("The AI service and platform settings are managed by your administrator.")
+        st.stop()
+    if settings_response.status_code == 401:
+        st.stop()  # http already asked the user to sign in
+except requests.exceptions.RequestException:
+    pass  # the sidebar reports that the API is offline
+
 # LLM Provider Configuration
 st.markdown("### LLM Provider Configuration")
 

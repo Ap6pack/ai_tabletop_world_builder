@@ -367,3 +367,15 @@ def test_editor_reports_what_the_server_refused(backend, ui_imports):
     _click(at, "💾 Save changes")
     assert any("at least one system" in e.value for e in at.error)
     assert backend.client.get(f"/scenarios/{imported['metadata']['filename']}").json()["name"] == imported["name"]
+
+
+def test_settings_page_shows_nothing_to_ordinary_users(backend, ui_imports, monkeypatch):
+    monkeypatch.setattr(settings, "require_auth", True)
+    auth_service.register("first", "first@example.com", "password123")
+    user = auth_service.register("player", "player@example.com", "password123")
+    at = AppTest.from_file(str(APP_DIR / "pages" / "3_Settings.py"), default_timeout=30)
+    at.session_state["auth_token"] = auth_service.create_access_token(user["id"], "player")
+    at.run()
+    assert not at.exception
+    assert any("managed by your administrator" in i.value for i in at.info)
+    assert not at.selectbox and not at.text_input and not at.button
