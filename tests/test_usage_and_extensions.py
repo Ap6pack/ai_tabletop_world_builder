@@ -11,7 +11,7 @@ import types
 import pytest
 from fastapi.testclient import TestClient
 
-from api.extensions import Branding, UsageLimits, load_extensions, registry
+from api.extensions import Branding, UsageAccount, UsageLimits, load_extensions, registry
 from api.providers.base import BaseLLMProvider
 from api.services import usage_service
 from api.services.game_master_service import GameMasterService
@@ -169,3 +169,46 @@ def test_extension_without_register_stops_startup(monkeypatch):
     monkeypatch.setattr(settings, "extensions", "bad_tabletop_ext")
     with pytest.raises(RuntimeError):
         load_extensions(None)
+
+
+def test_shared_account_limit_covers_everyone_charged_to_it(client, alice, scenario):
+    seen = []
+
+    def account(request):
+        seen.append(request)
+        if request.headers.get("x-workspace-id") != "ws-1" and request.subject_id is None:
+            return None
+        return UsageAccount("acme", per_month=1500, limits=UsageLimits(per_game=5000))
+
+    registry.usage_accounts.append(account)
+    in_account = {**alice, "X-Workspace-Id": "ws-1"}
+    assert _start(client, alice, scenario).status_code == 200  # charged to nobody
+    assert usage_service.account_tokens_this_month("acme") == 0
+
+    assert _start(client, in_account, scenario).status_code == 200
+    assert usage_service.account_tokens_this_month("acme") == 1000
+    assert _start(client, in_account, scenario).status_code == 200  # the crossing game completes
+    refused = _start(client, in_account, scenario)
+    assert refused.status_code == 429 and "organization" in refused.json()["detail"]
+    assert _start(client, alice, scenario).status_code == 200  # her own play is unaffected
+    assert {r.subject_type for r in seen} == {None, "game"}
+
+
+def test_account_limits_replace_the_users_own(client, alice, scenario, monkeypatch):
+    monkeypatch.setattr(settings, "max_tokens_per_user_month", 1)
+    assert _start(client, alice, scenario).status_code == 200
+    assert _start(client, alice, scenario).status_code == 429
+    registry.usage_accounts.append(lambda request: UsageAccount("acme", limits=UsageLimits()))
+    assert _start(client, alice, scenario).status_code == 200
+
+
+def test_usage_is_recorded_when_the_account_hook_fails():
+    registry.usage_accounts.append(lambda request: 1 / 0)
+    usage_service.set_current_user("someone")
+    asyncio.run(StubProvider().complete("x"))
+    assert usage_service.tokens_this_month("someone") == 1000
+
+
+def test_platform_settings_are_admin_only(client, alice):
+    assert client.get("/settings/current", headers=alice).status_code == 403
+    assert client.get("/settings/storage/stats", headers=alice).status_code == 403

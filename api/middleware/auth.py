@@ -77,7 +77,7 @@ async def get_current_user(
             raise _unauthorized("Authentication required")
         user = _user_for_api_key(raw_key, request)
     # AI calls made while serving this request are recorded against this user.
-    set_current_user(user["id"])
+    set_current_user(user["id"], request.headers)
     return user
 
 

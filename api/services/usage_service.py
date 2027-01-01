@@ -10,7 +10,7 @@ action that crosses a limit still completes and the overshoot is one action.
 """
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -21,7 +21,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, select, update
 
 from api.db import UsageRecordRow, session_scope
-from api.extensions import registry
+from api.extensions import UsageAccount, UsageRequest, registry
 from api.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -37,6 +37,7 @@ class UsageScope:
 
 
 _current_user: ContextVar[str | None] = ContextVar("usage_user", default=None)
+_current_headers: ContextVar[Mapping[str, str]] = ContextVar("usage_headers", default={})  # noqa: B039 - never mutated
 _current_scope: ContextVar[UsageScope | None] = ContextVar("usage_scope", default=None)
 
 
@@ -47,9 +48,14 @@ class UsageLimitExceeded(HTTPException):
         super().__init__(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail)
 
 
-def set_current_user(user_id: str | None) -> None:
+def set_current_user(user_id: str | None, headers: Mapping[str, str] | None = None) -> None:
     """Attribute AI calls in this request to ``user_id`` (set by the auth dependency)."""
     _current_user.set(user_id)
+    _current_headers.set(headers or {})
+
+
+def _account(user_id: str | None, subject_type: str | None, subject_id: str | None) -> UsageAccount | None:
+    return registry.usage_account_for(UsageRequest(user_id, subject_type, subject_id, _current_headers.get()))
 
 
 @contextmanager
@@ -88,6 +94,13 @@ def record_call(provider: str, model: str, usage: Any) -> None:
     """Store one model call's token counts. Never raises: metering must not break a game."""
     input_tokens, output_tokens = _tokens(usage)
     scope = _current_scope.get()
+    account = None
+    try:
+        account = _account(
+            _current_user.get(), scope.subject_type if scope else None, scope.subject_id if scope else None
+        )
+    except Exception:
+        logger.exception("Could not find the account to charge AI usage to")
     try:
         with session_scope() as db:
             db.add(
@@ -97,6 +110,7 @@ def record_call(provider: str, model: str, usage: Any) -> None:
                     subject_type=scope.subject_type if scope else "other",
                     subject_id=scope.subject_id if scope else None,
                     scope_id=scope.scope_id if scope else uuid.uuid4().hex,
+                    account_id=account.account_id if account else None,
                     provider=provider or "",
                     model=(model or "")[:128],
                     input_tokens=input_tokens,
@@ -134,9 +148,17 @@ def tokens_this_month(user_id: str) -> int:
     return _total(UsageRecordRow.user_id == user_id, UsageRecordRow.created_at >= _month_start())
 
 
+def account_tokens_this_month(account_id: str) -> int:
+    """Tokens charged to a shared account since the start of the calendar month (UTC)."""
+    return _total(UsageRecordRow.account_id == account_id, UsageRecordRow.created_at >= _month_start())
+
+
 def ensure_within_limits(user_id: str | None, subject_type: str | None = None, subject_id: str | None = None) -> None:
-    """Raise :class:`UsageLimitExceeded` if the user's or the game's/exercise's limit is used up."""
-    limits = registry.usage_limits_for(user_id)
+    """Raise :class:`UsageLimitExceeded` if the account's, user's or game's/exercise's limit is used up."""
+    account = _account(user_id, subject_type, subject_id)
+    if account and account.per_month and account_tokens_this_month(account.account_id) >= account.per_month:
+        raise UsageLimitExceeded("Your organization has used this month's AI allowance. It resets on the 1st.")
+    limits = account.limits if account and account.limits else registry.usage_limits_for(user_id)
     if user_id and limits.per_user_month and tokens_this_month(user_id) >= limits.per_user_month:
         raise UsageLimitExceeded("You've used this month's AI allowance. It resets on the 1st.")
     if subject_id and subject_type == "game" and limits.per_game and tokens_for("game", subject_id) >= limits.per_game:

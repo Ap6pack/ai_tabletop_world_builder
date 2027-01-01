@@ -83,7 +83,7 @@ class StorageStats(BaseModel):
 
 
 @router.get("/current")
-async def get_current_settings():
+async def get_current_settings(_admin: dict | None = Depends(require_admin)):
     """Get current application settings."""
     return {
         "default_llm_provider": settings.default_llm_provider,
@@ -125,7 +125,7 @@ async def update_settings(updates: SettingsUpdate, _admin: dict | None = Depends
 
 
 @router.get("/storage/stats")
-async def get_storage_stats() -> StorageStats:
+async def get_storage_stats(_admin: dict | None = Depends(require_admin)) -> StorageStats:
     """Get storage statistics for scenarios and data."""
     scenarios_path = Path(settings.scenarios_path)
     data_path = Path(settings.data_path)

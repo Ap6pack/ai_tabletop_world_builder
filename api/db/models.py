@@ -221,9 +221,14 @@ class UsageRecordRow(Base):
     # Groups the calls made while serving one request, so calls made before a
     # new game's ID exists can be attributed to it afterwards.
     scope_id: Mapped[str] = mapped_column(String(64), index=True)
+    # The shared account an extension charged the call to, if any.
+    account_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     provider: Mapped[str] = mapped_column(String(32), default="")
     model: Mapped[str] = mapped_column(String(128), default="")
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
 
-    __table_args__ = (Index("ix_usage_records_subject", "subject_type", "subject_id"),)
+    __table_args__ = (
+        Index("ix_usage_records_subject", "subject_type", "subject_id"),
+        Index("ix_usage_records_account", "account_id", "created_at"),
+    )
